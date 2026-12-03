@@ -1,0 +1,45 @@
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+)
+
+// Créer une fonction writeJSON pour factoriser l'écriture des réponses JSON
+// - status HTTP + valeur à encoder en JSON + en-têtes HTTP nécessaires
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Dropzone-Version", "1.0")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func getDrops(w http.ResponseWriter, r *http.Request) {
+	drops := []string{}
+	writeJSON(w, http.StatusOK, drops)
+}
+
+type APIError struct {
+	Error   string `json:"error"`
+	Message string `json:"message"`
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, APIError{
+		Error:   http.StatusText(status),
+		Message: message,
+	})
+}
+
+func getDropById(w http.ResponseWriter, r *http.Request) {
+	writeError(w, http.StatusNotFound, "The requested drop was not found")
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /drops", getDrops)
+	mux.HandleFunc("GET /drops/{id}", getDropById)
+	log.Println("Listening on http://localhost:8080")
+	log.Fatal(http.ListenAndServe("127.0.0.1:3000", mux))
+}
