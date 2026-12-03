@@ -40,6 +40,12 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /drops", getDrops)
 	mux.HandleFunc("GET /drops/{id}", getDropById)
+	mux.HandleFunc("GET /health", getHealth)
 	log.Println("Listening on http://localhost:8080")
-	log.Fatal(http.ListenAndServe("127.0.0.1:3000", mux))
+	log.Fatal(http.ListenAndServe("127.0.0.1:8080", mux))
+}
+
+func getHealth(w http.ResponseWriter, r *http.Request) {
+	response := map[string]string{"status": "ok"}
+	writeJSON(w, http.StatusOK, response)
 }
