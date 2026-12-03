@@ -1,6 +1,7 @@
 package main
 
 import (
+	"dropzone/internal/config"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -37,12 +38,18 @@ func getDropById(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
+	// Charge la configuration depuis les variables d'environnement
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /drops", getDrops)
 	mux.HandleFunc("GET /drops/{id}", getDropById)
 	mux.HandleFunc("GET /health", getHealth)
-	log.Println("Listening on http://localhost:8080")
-	log.Fatal(http.ListenAndServe("127.0.0.1:8080", mux))
+	log.Println("Listening on http://localhost:" + cfg.Port)
+	log.Fatal(http.ListenAndServe("127.0.0.1:"+cfg.Port, mux))
 }
 
 func getHealth(w http.ResponseWriter, r *http.Request) {
