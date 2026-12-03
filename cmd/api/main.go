@@ -2,6 +2,7 @@ package main
 
 import (
 	"dropzone/internal/config"
+	"dropzone/internal/database"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -43,6 +44,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+
+	// Ouvre la base SQLite et crée les tables
+	db, err := database.Open(cfg.DatabasePath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close() // ferme la base à la sortie de main
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /drops", getDrops)

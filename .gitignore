@@ -36,3 +36,6 @@ go.work.sum
 # Fichiers parasites
 .DS_Store
 .idea/
+
+# Base de données SQLite locale
+*.db
