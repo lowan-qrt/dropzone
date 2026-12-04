@@ -1,0 +1,101 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"time"
+
+	"dropzone/internal/model"
+)
+
+// ---------------------------------------------------------------------------
+// 1. L'INTERFACE : le contrat (liste des opérations), sans aucun code.
+//    Le service dépend de cette interface, jamais de SQLite directement.
+// ---------------------------------------------------------------------------
+
+// DropRepository décrit l'accès aux drops en base.
+type DropRepository interface {
+	// List renvoie les drops, du plus récent au plus ancien.
+	List(ctx context.Context) ([]model.Drop, error)
+}
+
+// ---------------------------------------------------------------------------
+// 2. LA STRUCTURE : l'implémentation SQLite du contrat.
+//    Elle ne contient que la connexion à la base.
+// ---------------------------------------------------------------------------
+
+// SQLiteDropRepository implémente DropRepository avec une base SQLite.
+type SQLiteDropRepository struct {
+	db *sql.DB // connexion à la base, ouverte au démarrage
+}
+
+// Vérification à la compilation : la structure respecte bien l'interface.
+var _ DropRepository = (*SQLiteDropRepository)(nil)
+
+// ---------------------------------------------------------------------------
+// 3. LE CONSTRUCTEUR : la fonction qui crée la structure.
+//    Appelé une seule fois, au démarrage, dans main().
+// ---------------------------------------------------------------------------
+
+// NewSQLiteDropRepository crée un repository branché sur la connexion donnée.
+func NewSQLiteDropRepository(db *sql.DB) *SQLiteDropRepository {
+	return &SQLiteDropRepository{db: db}
+}
+
+// ---------------------------------------------------------------------------
+// 4. LES MÉTHODES : les opérations du contrat, avec le vrai SQL.
+//    Le récepteur (r *SQLiteDropRepository) les attache à la structure.
+// ---------------------------------------------------------------------------
+
+// List renvoie les drops, du plus récent au plus ancien.
+func (r *SQLiteDropRepository) List(ctx context.Context) ([]model.Drop, error) {
+	// 5.1 Envoi de la requête SQL.
+	// QueryContext sert aux SELECT (on attend des lignes) ; ctx permet d'annuler
+	// la requête si le client coupe la connexion HTTP.
+	rows, err := r.db.QueryContext(ctx, `
+        SELECT id, product, description, price, stock, opens_at, closes_at, seller_id
+        FROM drops
+        ORDER BY opens_at DESC`) // DESC : du plus récent au plus ancien
+	if err != nil {
+		// %w enveloppe l'erreur d'origine pour ne pas la perdre
+		return nil, fmt.Errorf("lecture des drops : %w", err)
+	}
+	// defer : exécuté à la sortie de la fonction, quoi qu'il arrive.
+	// Les lignes gardent une connexion ouverte : il faut toujours les fermer.
+	defer rows.Close()
+
+	// 5.2 Lecture des lignes.
+	// Liste de résultats : vide (et non nil) pour renvoyer [] en JSON, pas null.
+	drops := []model.Drop{}
+
+	// On avance ligne par ligne jusqu'à la dernière.
+	for rows.Next() {
+		var d model.Drop             // le drop en cours de lecture
+		var opensAt, closesAt string // dates lues en texte, converties à l'étape suivante
+
+		if err := rows.Scan(&d.ID, &d.Product, &d.Description, &d.Price, &d.Stock, &opensAt, &closesAt, &d.SellerID); err != nil {
+			return nil, fmt.Errorf("lecture d'un drop : %w", err)
+		}
+
+		// ▼ 1. conversion de opensAt  → d.OpensAt
+		d.OpensAt, err = time.Parse(time.RFC3339, opensAt)
+		if err != nil {
+			return nil, fmt.Errorf("date d'ouverture invalide : %w", err)
+		}
+		// ▼ 2. conversion de closesAt → d.ClosesAt
+		d.ClosesAt, err = time.Parse(time.RFC3339, closesAt)
+		if err != nil {
+			return nil, fmt.Errorf("date de fermeture invalide : %w", err)
+		}
+		// ▼ 3. ajout de d à drops
+		drops = append(drops, d)
+	}
+
+	// 5.4 La boucle a pu s'arrêter sur une erreur de lecture : on la vérifie.
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("lecture des drops : %w", err)
+	}
+
+	return drops, nil
+}
