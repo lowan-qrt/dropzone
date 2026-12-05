@@ -1,3 +1,5 @@
+// config.go : lecture de la configuration depuis les variables d'environnement.
+
 package config
 
 import (
@@ -17,6 +19,20 @@ type Config struct {
 	ReservationTTL time.Duration // durée avant l'expiration d'une réservation non payée
 }
 
+// Load lit les variables d'environnement et renvoie la [Config] complète.
+//
+// # Variables lues
+//
+//   - PORT : port d'écoute (défaut "8080")
+//   - DATABASE_PATH : fichier SQLite (défaut "dropzone.db")
+//   - JWT_SECRET : secret de signature des jetons (OBLIGATOIRE, pas de défaut)
+//   - PAYMENT_WORKERS : nombre de workers de paiement (entier, défaut 4)
+//   - RESERVATION_TTL : durée de réservation, format Go comme "30s" ou "2m" (défaut 30s)
+//
+// # Retour
+//
+// La configuration, ou une erreur si JWT_SECRET est absent
+// ou si un nombre ou une durée est invalide.
 func Load() (Config, error) {
 	// Port d'écoute du serveur (défaut : 8080)
 	port := os.Getenv("PORT")

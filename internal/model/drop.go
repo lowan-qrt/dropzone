@@ -1,3 +1,5 @@
+// drop.go (model) : structure Drop, une vente flash.
+
 package model
 
 import "time"

@@ -1,3 +1,5 @@
+// order.go : structure Order et statuts du cycle de vie d'une commande.
+
 package model
 
 import "time"

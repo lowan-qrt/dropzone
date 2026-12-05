@@ -1,43 +1,19 @@
+// main.go : point d'entrée de l'API (assemblage des couches, routes, démarrage du serveur).
+
 package main
 
 import (
 	"dropzone/internal/config"
 	"dropzone/internal/database"
-	"encoding/json"
+	"dropzone/internal/handler"
+	"dropzone/internal/repository"
+	"dropzone/internal/service"
 	"log"
 	"net/http"
 )
 
-// Créer une fonction writeJSON pour factoriser l'écriture des réponses JSON
-// - status HTTP + valeur à encoder en JSON + en-têtes HTTP nécessaires
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Dropzone-Version", "1.0")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
-}
-
-func getDrops(w http.ResponseWriter, r *http.Request) {
-	drops := []string{}
-	writeJSON(w, http.StatusOK, drops)
-}
-
-type APIError struct {
-	Error   string `json:"error"`
-	Message string `json:"message"`
-}
-
-func writeError(w http.ResponseWriter, status int, message string) {
-	writeJSON(w, status, APIError{
-		Error:   http.StatusText(status),
-		Message: message,
-	})
-}
-
-func getDropById(w http.ResponseWriter, r *http.Request) {
-	writeError(w, http.StatusNotFound, "The requested drop was not found")
-}
-
+// main est le point d'entrée : il assemble les couches puis démarre le serveur HTTP.
+// Ordre : configuration → base de données → repository → service → handler → routes.
 func main() {
 	// Charge la configuration depuis les variables d'environnement
 	cfg, err := config.Load()
@@ -52,15 +28,21 @@ func main() {
 	}
 	defer db.Close() // ferme la base à la sortie de main
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /drops", getDrops)
-	mux.HandleFunc("GET /drops/{id}", getDropById)
-	mux.HandleFunc("GET /health", getHealth)
-	log.Println("Listening on http://localhost:" + cfg.Port)
-	log.Fatal(http.ListenAndServe("127.0.0.1:"+cfg.Port, mux))
-}
+	// Assemblage des couches, du bas vers le haut
+	dropRepo := repository.NewSQLiteDropRepository(db)
+	dropService := service.NewDropService(dropRepo)
+	dropHandler := handler.NewDropHandler(dropService)
 
-func getHealth(w http.ResponseWriter, r *http.Request) {
-	response := map[string]string{"status": "ok"}
-	writeJSON(w, http.StatusOK, response)
+	// Routeur : associe « MÉTHODE /chemin » à la fonction qui traite la requête.
+	// {id} est un segment variable, lisible plus tard avec r.PathValue("id").
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /drops", dropHandler.List)
+	mux.HandleFunc("GET /drops/{id}", dropHandler.GetByID)
+	mux.HandleFunc("GET /health", handler.Health)
+
+	log.Println("Listening on http://localhost:" + cfg.Port)
+	// ListenAndServe bloque tant que le serveur tourne : il ne rend la main qu'en cas d'erreur.
+	// log.Fatal affiche cette erreur puis arrête le programme.
+	// "127.0.0.1" : n'accepte que les connexions de cette machine.
+	log.Fatal(http.ListenAndServe("127.0.0.1:"+cfg.Port, mux))
 }

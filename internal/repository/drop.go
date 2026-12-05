@@ -1,3 +1,5 @@
+// drop.go (repository) : accès aux drops en base (requêtes SQL).
+
 package repository
 
 import (
@@ -17,6 +19,7 @@ import (
 // DropRepository décrit l'accès aux drops en base.
 type DropRepository interface {
 	// List renvoie les drops, du plus récent au plus ancien.
+	// ctx : contexte de la requête (annulation). Liste vide, jamais nil, s'il n'y a rien.
 	List(ctx context.Context) ([]model.Drop, error)
 }
 
@@ -39,6 +42,10 @@ var _ DropRepository = (*SQLiteDropRepository)(nil)
 // ---------------------------------------------------------------------------
 
 // NewSQLiteDropRepository crée un repository branché sur la connexion donnée.
+//
+// # Paramètres
+//
+//   - db : connexion ouverte par database.Open (partagée, jamais fermée ici)
 func NewSQLiteDropRepository(db *sql.DB) *SQLiteDropRepository {
 	return &SQLiteDropRepository{db: db}
 }
@@ -49,6 +56,15 @@ func NewSQLiteDropRepository(db *sql.DB) *SQLiteDropRepository {
 // ---------------------------------------------------------------------------
 
 // List renvoie les drops, du plus récent au plus ancien.
+//
+// # Paramètres
+//
+//   - ctx : contexte de la requête ; si le client se déconnecte, la requête SQL est annulée
+//
+// # Retour
+//
+// Les drops (liste vide, jamais nil, s'il n'y en a aucun),
+// ou une erreur si la lecture ou la conversion des dates échoue.
 func (r *SQLiteDropRepository) List(ctx context.Context) ([]model.Drop, error) {
 	// 5.1 Envoi de la requête SQL.
 	// QueryContext sert aux SELECT (on attend des lignes) ; ctx permet d'annuler

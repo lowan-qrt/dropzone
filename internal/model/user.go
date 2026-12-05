@@ -1,3 +1,5 @@
+// user.go : structure User et rôles (acheteur / vendeur).
+
 package model
 
 // Role définit les droits d'un utilisateur.
