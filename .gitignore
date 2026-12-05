@@ -32,3 +32,10 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Fichiers parasites
+.DS_Store
+.idea/
+
+# Base de données SQLite locale
+*.db
