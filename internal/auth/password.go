@@ -1,4 +1,4 @@
-// Boîte à outils pour protéger les mots de passe.
+// Protection les mots de passe.
 package auth
 
 import (
@@ -30,11 +30,11 @@ func CheckPassword(hash, password string) error {
 	// On re-mixe le mot de passe tapé et on compare avec l'empreinte rangée.
 	err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
 
-	// Mauvais mot de passe : on renvoie notre propre message.
+	// Mauvais mot de passe : on renvoie notre propre message (401).
 	if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
 		return ErrInvalidPassword
 	}
-	// Autre souci technique (empreinte abîmée par exemple).
+	// Autre souci technique/panne (500).
 	if err != nil {
 		return fmt.Errorf("vérification du mot de passe : %w", err)
 	}
