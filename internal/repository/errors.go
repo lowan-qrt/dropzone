@@ -6,4 +6,4 @@ import "errors"
 
 // ErrNotFound : aucune ligne ne correspond à la recherche.
 // Chaque service la traduit selon son contexte (404 en général, 401 au login).
-var ErrNotFound = errors.New("ressource introuvable")
+var ErrNotFound = errors.New("introuvable")
