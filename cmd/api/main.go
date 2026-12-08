@@ -1,0 +1,48 @@
+// main.go : point d'entrée de l'API (assemblage des couches, routes, démarrage du serveur).
+
+package main
+
+import (
+	"dropzone/internal/config"
+	"dropzone/internal/database"
+	"dropzone/internal/handler"
+	"dropzone/internal/repository"
+	"dropzone/internal/service"
+	"log"
+	"net/http"
+)
+
+// main est le point d'entrée : il assemble les couches puis démarre le serveur HTTP.
+// Ordre : configuration → base de données → repository → service → handler → routes.
+func main() {
+	// Charge la configuration depuis les variables d'environnement
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// Ouvre la base SQLite et crée les tables
+	db, err := database.Open(cfg.DatabasePath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close() // ferme la base à la sortie de main
+
+	// Assemblage des couches, du bas vers le haut
+	dropRepo := repository.NewSQLiteDropRepository(db)
+	dropService := service.NewDropService(dropRepo)
+	dropHandler := handler.NewDropHandler(dropService)
+
+	// Routeur : associe « MÉTHODE /chemin » à la fonction qui traite la requête.
+	// {id} est un segment variable, lisible plus tard avec r.PathValue("id").
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /drops", dropHandler.List)
+	mux.HandleFunc("GET /drops/{id}", dropHandler.GetByID)
+	mux.HandleFunc("GET /health", handler.Health)
+
+	log.Println("Listening on http://localhost:" + cfg.Port)
+	// ListenAndServe bloque tant que le serveur tourne : il ne rend la main qu'en cas d'erreur.
+	// log.Fatal affiche cette erreur puis arrête le programme.
+	// "127.0.0.1" : n'accepte que les connexions de cette machine.
+	log.Fatal(http.ListenAndServe("127.0.0.1:"+cfg.Port, mux))
+}

@@ -1,0 +1,85 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"path/filepath"
+	"testing"
+
+	"dropzone/internal/database"
+)
+
+// newTestDB ouvre une base SQLite temporaire, avec le vrai schéma.
+// t.Helper() fait pointer les erreurs vers le test appelant, pas vers cette fonction.
+// t.Cleanup() ferme la base à la fin du test, quoi qu'il arrive.
+func newTestDB(t *testing.T) *sql.DB {
+	t.Helper()
+
+	// t.TempDir() : dossier temporaire supprimé automatiquement après le test
+	db, err := database.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("ouverture de la base de test : %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// TestList_BaseVide vérifie que List renvoie une liste vide (et non nil) sans drop.
+func TestList_BaseVide(t *testing.T) {
+	repo := NewSQLiteDropRepository(newTestDB(t))
+
+	drops, err := repo.List(context.Background())
+	if err != nil {
+		t.Fatalf("List a renvoyé une erreur : %v", err)
+	}
+	// nil donnerait "null" en JSON au lieu de "[]"
+	if drops == nil {
+		t.Error("List a renvoyé nil, une liste vide était attendue")
+	}
+	if len(drops) != 0 {
+		t.Errorf("0 drop attendu, %d obtenu(s)", len(drops))
+	}
+}
+
+// TestList_AvecDrops vérifie la lecture, la conversion des dates et le tri (récent d'abord).
+func TestList_AvecDrops(t *testing.T) {
+	db := newTestDB(t)
+	repo := NewSQLiteDropRepository(db)
+
+	// Données de départ : un vendeur (clé étrangère) et deux drops
+	requetes := []string{
+		`INSERT INTO users (email, password_hash, role) VALUES ('vendeur@test.fr', 'hash', 'seller')`,
+		`INSERT INTO drops (product, price, stock, opens_at, closes_at, seller_id)
+		 VALUES ('Ancien', 10000, 50, '2026-01-01T10:00:00Z', '2026-01-02T10:00:00Z', 1)`,
+		`INSERT INTO drops (product, price, stock, opens_at, closes_at, seller_id)
+		 VALUES ('Récent', 12999, 100, '2026-06-01T10:00:00Z', '2026-06-02T10:00:00Z', 1)`,
+	}
+	for _, q := range requetes {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("préparation des données : %v", err)
+		}
+	}
+
+	drops, err := repo.List(context.Background())
+	if err != nil {
+		t.Fatalf("List a renvoyé une erreur : %v", err)
+	}
+	if len(drops) != 2 {
+		t.Fatalf("2 drops attendus, %d obtenu(s)", len(drops))
+	}
+
+	// Tri : le plus récent en premier
+	if drops[0].Product != "Récent" {
+		t.Errorf("premier drop : %q attendu, %q obtenu", "Récent", drops[0].Product)
+	}
+	if drops[0].Price != 12999 || drops[0].Stock != 100 {
+		t.Errorf("prix/stock incorrects : %d / %d", drops[0].Price, drops[0].Stock)
+	}
+	// Dates : le texte de la base doit avoir été converti en time.Time
+	if drops[0].OpensAt.Year() != 2026 || drops[0].OpensAt.Month() != 6 {
+		t.Errorf("date d'ouverture mal convertie : %v", drops[0].OpensAt)
+	}
+	if !drops[0].ClosesAt.After(drops[0].OpensAt) {
+		t.Errorf("la fermeture doit être après l'ouverture : %v / %v", drops[0].OpensAt, drops[0].ClosesAt)
+	}
+}
