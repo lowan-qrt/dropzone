@@ -1,4 +1,4 @@
-// Protection les mots de passe.
+// Protection des mots de passe.
 package auth
 
 import (
@@ -15,7 +15,7 @@ var ErrInvalidPassword = errors.New("mot de passe incorrect")
 // La fonction rend l'empreinte et une éventuelle erreur.
 func HashPassword(password string) (string, error) {
 	// []byte : bcrypt lit des octets, pas du texte → on convertit et on mixe le mot de passe
-	// DefaultCost = lent exprès, objectif : gêner les pirates qui testent des millions de mot de passe.
+	// DefaultCost = lent exprès, objectif : gêner les pirates qui testent des mots de passe.
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return "", fmt.Errorf("hachage du mot de passe : %w", err)

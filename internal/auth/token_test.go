@@ -1,3 +1,4 @@
+// token_test.go : tests de la création et de la vérification des jetons JWT.
 package auth
 
 import (

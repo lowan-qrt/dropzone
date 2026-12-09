@@ -54,6 +54,7 @@ func ParseToken(secret, token string) (userID int64, role model.Role, err error)
 	_, err = jwt.ParseWithClaims(token, c,
 		func(t *jwt.Token) (any, error) { return []byte(secret), nil },
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithExpirationRequired(), // Refuse un jeton qui n'a pas de date d'expiration
 	)
 	if err != nil {
 		// On conserve le contexte de l'erreur en y ajoutant le détail.
