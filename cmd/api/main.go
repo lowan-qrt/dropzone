@@ -33,12 +33,22 @@ func main() {
 	dropService := service.NewDropService(dropRepo)
 	dropHandler := handler.NewDropHandler(dropService)
 
+	// --- Authentification et drops : assemblage ---
+	userRepo := repository.NewSQLiteUserRepository(db)
+	authService := service.NewAuthService(userRepo, cfg.JWTSecret)
+	authHandler := handler.NewAuthHandler(authService)
+
 	// Routeur : associe « MÉTHODE /chemin » à la fonction qui traite la requête.
 	// {id} est un segment variable, lisible plus tard avec r.PathValue("id").
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /drops", dropHandler.List)
 	mux.HandleFunc("GET /drops/{id}", dropHandler.GetByID)
 	mux.HandleFunc("GET /health", handler.Health)
+
+	// --- Authentification et drops : routes ---
+	// Routes publiques : pas de jeton pour s'inscrire ou se connecter.
+	mux.HandleFunc("POST /auth/register", authHandler.Register)
+	mux.HandleFunc("POST /auth/login", authHandler.Login)
 
 	log.Println("Listening on http://localhost:" + cfg.Port)
 	// ListenAndServe bloque tant que le serveur tourne : il ne rend la main qu'en cas d'erreur.
