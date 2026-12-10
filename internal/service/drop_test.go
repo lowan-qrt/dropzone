@@ -1,23 +1,47 @@
+// drop_test.go (service) : tests des règles métier des drops (List, GetByID et statut).
+
 package service
 
 import (
 	"context"
 	"errors"
 	"testing"
+	"time" // ajouté : dates d'ouverture et de fermeture des drops de test
 
 	"dropzone/internal/model"
+	"dropzone/internal/repository" // ajouté : pour repository.ErrNotFound
 )
 
 // fakeDropRepo est un faux repository : il renvoie ce qu'on lui a configuré,
 // sans base de données.
 type fakeDropRepo struct {
 	drops []model.Drop // ce que List doit renvoyer
-	err   error        // l'erreur que List doit renvoyer (nil = aucune)
+	drop  model.Drop   // ajouté : ce que GetByID doit renvoyer
+	err   error        // l'erreur que List (et GetByID) doit renvoyer (nil = aucune)
 }
 
 // List satisfait l'interface repository.DropRepository.
 func (f *fakeDropRepo) List(ctx context.Context) ([]model.Drop, error) {
 	return f.drops, f.err
+}
+
+// GetByID satisfait l'interface repository.DropRepository.
+func (f *fakeDropRepo) GetByID(ctx context.Context, id int64) (model.Drop, error) {
+	return f.drop, f.err
+}
+
+// fakeCompteur est un faux compteur de commandes actives : il renvoie ce qu'on lui a configuré
+// et compte ses appels (pour vérifier qu'on ne compte pas les commandes d'un drop inexistant).
+type fakeCompteur struct {
+	actives int   // nombre de commandes actives à renvoyer
+	err     error // erreur à renvoyer (nil = aucune)
+	appels  int   // nombre d'appels reçus
+}
+
+// CountActive satisfait l'interface ActiveOrderCounter.
+func (f *fakeCompteur) CountActive(ctx context.Context, dropID int64) (int, error) {
+	f.appels++
+	return f.actives, f.err
 }
 
 // TestDropService_List est un test « en table » : un tableau de cas, parcouru par une boucle.
@@ -49,7 +73,7 @@ func TestDropService_List(t *testing.T) {
 
 	for _, c := range cas {
 		t.Run(c.nom, func(t *testing.T) {
-			service := NewDropService(c.repo)
+			service := NewDropService(c.repo, &fakeCompteur{}) // modifié : 2e paramètre (List ne compte rien)
 
 			drops, err := service.List(context.Background())
 
@@ -68,9 +92,64 @@ func TestDropService_List(t *testing.T) {
 	}
 }
 
-// GetByID satisfait l'interface repository.DropRepository.
-// Le service ne l'utilise pas encore : elle renvoie un drop vide, sans erreur.
-// Elle sera complétée quand on testera DropService.GetByID.
-func (f *fakeDropRepo) GetByID(ctx context.Context, id int64) (model.Drop, error) {
-	return model.Drop{}, nil
+// dropOuvert renvoie un drop en cours de vente (ouvert depuis 1 h, fermé dans 1 h) avec le stock donné.
+// Le service utilise l'heure réelle : les dates sont donc calculées à partir de time.Now().
+func dropOuvert(stock int) model.Drop {
+	now := time.Now()
+	return model.Drop{ID: 1, Stock: stock, OpensAt: now.Add(-time.Hour), ClosesAt: now.Add(time.Hour)}
+}
+
+// TestDropService_GetByID_Statut vérifie que le stock restant (stock - commandes actives)
+// décide entre live et sold_out.
+func TestDropService_GetByID_Statut(t *testing.T) {
+	cas := []struct {
+		nom     string
+		actives int              // commandes actives renvoyées par le faux compteur
+		attendu model.DropStatus // statut attendu pour un drop de 5 paires
+	}{
+		{nom: "aucune commande", actives: 0, attendu: model.StatusLive},
+		{nom: "il reste une paire", actives: 4, attendu: model.StatusLive},
+		{nom: "toutes les paires prises", actives: 5, attendu: model.StatusSoldOut},
+	}
+
+	for _, c := range cas {
+		t.Run(c.nom, func(t *testing.T) {
+			service := NewDropService(&fakeDropRepo{drop: dropOuvert(5)}, &fakeCompteur{actives: c.actives})
+
+			_, status, err := service.GetByID(context.Background(), 1)
+			if err != nil {
+				t.Fatalf("GetByID a renvoyé une erreur : %v", err)
+			}
+			if status != c.attendu {
+				t.Errorf("statut %q attendu, %q obtenu", c.attendu, status)
+			}
+		})
+	}
+}
+
+// TestDropService_GetByID_Introuvable vérifie que ErrNotFound est transmise telle quelle
+// (le handler en fait un 404) et qu'on ne compte pas les commandes d'un drop inexistant.
+func TestDropService_GetByID_Introuvable(t *testing.T) {
+	compteur := &fakeCompteur{}
+	service := NewDropService(&fakeDropRepo{err: repository.ErrNotFound}, compteur)
+
+	_, _, err := service.GetByID(context.Background(), 9999)
+	if !errors.Is(err, repository.ErrNotFound) {
+		t.Fatalf("attendu ErrNotFound, obtenu %v", err)
+	}
+	if compteur.appels != 0 {
+		t.Errorf("CountActive ne doit pas être appelé pour un drop inexistant (%d appel(s))", compteur.appels)
+	}
+}
+
+// TestDropService_GetByID_ErreurComptage vérifie qu'une panne du comptage est remontée
+// (le handler en fait un 500 générique), sans statut calculé sur un stock faux.
+func TestDropService_GetByID_ErreurComptage(t *testing.T) {
+	erreurBase := errors.New("base indisponible")
+	service := NewDropService(&fakeDropRepo{drop: dropOuvert(5)}, &fakeCompteur{err: erreurBase})
+
+	_, _, err := service.GetByID(context.Background(), 1)
+	if !errors.Is(err, erreurBase) {
+		t.Fatalf("l'erreur du comptage devrait être transmise, obtenu : %v", err)
+	}
 }
