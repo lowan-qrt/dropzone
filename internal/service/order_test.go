@@ -22,6 +22,14 @@ type fakeOrderRepo struct {
 	dropID  int64       // dernier drop reçu
 	buyerID int64       // dernier acheteur reçu
 	now     time.Time   // dernière heure reçue
+
+	commande   model.Order       // ce que GetByID doit renvoyer
+	lectureErr error             // l'erreur que GetByID doit renvoyer
+	modifiee   bool              // ce qu'UpdateStatus doit renvoyer (true = la commande a été modifiée)
+	majErr     error             // l'erreur qu'UpdateStatus doit renvoyer
+	majDe      model.OrderStatus // dernier statut de départ reçu par UpdateStatus
+	majVers    model.OrderStatus // dernier nouveau statut reçu par UpdateStatus
+	majAppels  int               // nombre d'appels à UpdateStatus
 }
 
 // Reserve satisfait l'interface repository.OrderRepository.
@@ -35,11 +43,23 @@ func (f *fakeOrderRepo) CountActive(ctx context.Context, dropID int64) (int, err
 	return 0, nil
 }
 
+// GetByID satisfait l'interface repository.OrderRepository.
+func (f *fakeOrderRepo) GetByID(ctx context.Context, id int64) (model.Order, error) {
+	return f.commande, f.lectureErr
+}
+
+// UpdateStatus satisfait l'interface repository.OrderRepository.
+func (f *fakeOrderRepo) UpdateStatus(ctx context.Context, id int64, from, to model.OrderStatus) (bool, error) {
+	f.majAppels++
+	f.majDe, f.majVers = from, to
+	return f.modifiee, f.majErr
+}
+
 // TestOrderService_Reserve_Transmet vérifie que le service transmet les identifiants,
 // donne l'heure actuelle et renvoie la commande du repository.
 func TestOrderService_Reserve_Transmet(t *testing.T) {
 	repo := &fakeOrderRepo{order: model.Order{ID: 42}}
-	service := NewOrderService(repo)
+	service := NewOrderService(repo, nil)
 
 	avant := time.Now()
 	order, err := service.Reserve(context.Background(), 7, 9)
@@ -77,7 +97,7 @@ func TestOrderService_Reserve_Erreurs(t *testing.T) {
 
 	for _, c := range cas {
 		t.Run(c.nom, func(t *testing.T) {
-			service := NewOrderService(&fakeOrderRepo{err: c.err})
+			service := NewOrderService(&fakeOrderRepo{err: c.err}, nil)
 
 			_, err := service.Reserve(context.Background(), 1, 2)
 
@@ -112,12 +132,22 @@ func (f *fakeRepoLent) CountActive(ctx context.Context, dropID int64) (int, erro
 	return 0, nil
 }
 
+// GetByID satisfait l'interface repository.OrderRepository (inutilisée par ce test).
+func (f *fakeRepoLent) GetByID(ctx context.Context, id int64) (model.Order, error) {
+	return model.Order{}, nil
+}
+
+// UpdateStatus satisfait l'interface repository.OrderRepository (inutilisée par ce test).
+func (f *fakeRepoLent) UpdateStatus(ctx context.Context, id int64, from, to model.OrderStatus) (bool, error) {
+	return false, nil
+}
+
 // TestOrderService_Reserve_Verrou lance 20 réservations en même temps et vérifie
 // qu'elles ne se chevauchent jamais. Sans le mutex du service, ce test échoue :
 // c'est la réponse à « que se passe-t-il si on retire ce mutex ? ».
 func TestOrderService_Reserve_Verrou(t *testing.T) {
 	repo := &fakeRepoLent{}
-	service := NewOrderService(repo)
+	service := NewOrderService(repo, nil)
 
 	// WaitGroup : un compteur qui permet d'attendre la fin de plusieurs goroutines.
 	var wg sync.WaitGroup
@@ -132,5 +162,127 @@ func TestOrderService_Reserve_Verrou(t *testing.T) {
 
 	if repo.chevauchement.Load() {
 		t.Error("deux réservations se sont exécutées en même temps : le mutex ne protège pas")
+	}
+}
+
+// TestOrderService_Cancel vérifie, cas par cas, les règles de l'annulation :
+// existence (404), propriétaire (403), statut encore « reserved » (409), succès.
+func TestOrderService_Cancel(t *testing.T) {
+	erreurBase := errors.New("base indisponible")
+	// Une commande « reserved » de l'acheteur 9 : c'est le point de départ de la plupart des cas.
+	commande := model.Order{ID: 5, DropID: 1, BuyerID: 9, Status: model.StatusReserved}
+
+	cas := []struct {
+		nom          string
+		repo         *fakeOrderRepo
+		acheteur     int64 // l'acheteur qui demande l'annulation
+		attendu      error // l'erreur attendue (nil = succès)
+		majAttendues int   // nombre d'appels attendus à UpdateStatus
+	}{
+		{"succès", &fakeOrderRepo{commande: commande, modifiee: true}, 9, nil, 1},
+		{"commande inexistante", &fakeOrderRepo{lectureErr: repository.ErrNotFound}, 9, repository.ErrNotFound, 0},
+		{"commande d'un autre acheteur", &fakeOrderRepo{commande: commande, modifiee: true}, 4, ErrNotOrderOwner, 0},
+		{"plus « reserved » (payée, expirée…)", &fakeOrderRepo{commande: commande, modifiee: false}, 9, ErrOrderStatusConflict, 1},
+		{"erreur technique à la lecture", &fakeOrderRepo{lectureErr: erreurBase}, 9, erreurBase, 0},
+		{"erreur technique à la modification", &fakeOrderRepo{commande: commande, majErr: erreurBase}, 9, erreurBase, 1},
+	}
+
+	for _, c := range cas {
+		t.Run(c.nom, func(t *testing.T) {
+			service := NewOrderService(c.repo, nil)
+
+			order, err := service.Cancel(context.Background(), 5, c.acheteur)
+
+			if !errors.Is(err, c.attendu) {
+				t.Fatalf("erreur attendue %v, obtenue %v", c.attendu, err)
+			}
+			// Jamais de modification pour un refus de propriété ou une commande introuvable.
+			if c.repo.majAppels != c.majAttendues {
+				t.Errorf("%d appel(s) à UpdateStatus attendu(s), %d obtenu(s)", c.majAttendues, c.repo.majAppels)
+			}
+			if c.attendu == nil {
+				if order.Status != model.StatusCancelled {
+					t.Errorf("statut %q attendu, %q obtenu", model.StatusCancelled, order.Status)
+				}
+				// L'annulation ne part que de « reserved » vers « cancelled ».
+				if c.repo.majDe != model.StatusReserved || c.repo.majVers != model.StatusCancelled {
+					t.Errorf("UpdateStatus appelé avec %q -> %q", c.repo.majDe, c.repo.majVers)
+				}
+			}
+		})
+	}
+}
+
+// fakeQueue est une fausse file de paiement : elle retient les commandes reçues
+// et accepte ou refuse selon sa configuration.
+type fakeQueue struct {
+	accepte bool    // ce que Submit doit renvoyer (false = file pleine ou arrêtée)
+	recus   []int64 // les commandes reçues, dans l'ordre
+}
+
+// Submit satisfait l'interface PaymentQueue.
+func (f *fakeQueue) Submit(orderID int64) bool {
+	f.recus = append(f.recus, orderID)
+	return f.accepte
+}
+
+// TestOrderService_Pay vérifie, cas par cas, les règles du paiement :
+// existence (404), propriétaire (403), statut « reserved » (409), file saturée (503), succès.
+func TestOrderService_Pay(t *testing.T) {
+	erreurBase := errors.New("base indisponible")
+	commande := model.Order{ID: 5, DropID: 1, BuyerID: 9, Status: model.StatusReserved}
+
+	cas := []struct {
+		nom          string
+		repo         *fakeOrderRepo
+		fileAccepte  bool  // la file de paiement accepte-t-elle la commande ?
+		acheteur     int64 // l'acheteur qui paie
+		attendu      error // l'erreur attendue (nil = succès)
+		majAttendues int   // nombre d'appels attendus à UpdateStatus
+		enFile       int   // nombre de commandes attendues dans la file de paiement
+	}{
+		{"succès", &fakeOrderRepo{commande: commande, modifiee: true}, true, 9, nil, 1, 1},
+		{"commande inexistante", &fakeOrderRepo{lectureErr: repository.ErrNotFound}, true, 9, repository.ErrNotFound, 0, 0},
+		{"commande d'un autre acheteur", &fakeOrderRepo{commande: commande, modifiee: true}, true, 4, ErrNotOrderOwner, 0, 0},
+		{"plus « reserved »", &fakeOrderRepo{commande: commande, modifiee: false}, true, 9, ErrOrderStatusConflict, 1, 0},
+		{"file de paiement saturée", &fakeOrderRepo{commande: commande, modifiee: true}, false, 9, ErrPaymentBusy, 2, 1},
+		{"erreur technique à la lecture", &fakeOrderRepo{lectureErr: erreurBase}, true, 9, erreurBase, 0, 0},
+		{"erreur technique à la modification", &fakeOrderRepo{commande: commande, majErr: erreurBase}, true, 9, erreurBase, 1, 0},
+	}
+
+	for _, c := range cas {
+		t.Run(c.nom, func(t *testing.T) {
+			file := &fakeQueue{accepte: c.fileAccepte}
+			service := NewOrderService(c.repo, file)
+
+			order, err := service.Pay(context.Background(), 5, c.acheteur)
+
+			if !errors.Is(err, c.attendu) {
+				t.Fatalf("erreur attendue %v, obtenue %v", c.attendu, err)
+			}
+			if c.repo.majAppels != c.majAttendues {
+				t.Errorf("%d appel(s) à UpdateStatus attendu(s), %d obtenu(s)", c.majAttendues, c.repo.majAppels)
+			}
+			if len(file.recus) != c.enFile {
+				t.Errorf("%d commande(s) en file attendue(s), %d obtenue(s)", c.enFile, len(file.recus))
+			}
+			if c.attendu == nil {
+				if order.Status != model.StatusPaymentPending {
+					t.Errorf("statut %q attendu, %q obtenu", model.StatusPaymentPending, order.Status)
+				}
+				if c.repo.majDe != model.StatusReserved || c.repo.majVers != model.StatusPaymentPending {
+					t.Errorf("UpdateStatus appelé avec %q -> %q", c.repo.majDe, c.repo.majVers)
+				}
+				if file.recus[0] != 5 {
+					t.Errorf("la commande 5 devait être mise en file, obtenu %d", file.recus[0])
+				}
+			}
+			// File saturée : la commande doit être REMISE à « reserved » (dernier appel : payment_pending -> reserved),
+			// sinon elle resterait bloquée en paiement pour toujours.
+			if errors.Is(c.attendu, ErrPaymentBusy) &&
+				(c.repo.majDe != model.StatusPaymentPending || c.repo.majVers != model.StatusReserved) {
+				t.Errorf("la commande devait repasser à reserved, dernier appel : %q -> %q", c.repo.majDe, c.repo.majVers)
+			}
+		})
 	}
 }
