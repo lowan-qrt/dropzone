@@ -119,3 +119,38 @@ func TestReserve_Refus(t *testing.T) {
 		})
 	}
 }
+
+// TestCountActive vérifie qu'on ne compte que les commandes qui occupent une paire :
+// reserved, payment_pending et paid. Une commande expirée a rendu sa paire.
+func TestCountActive(t *testing.T) {
+	db := newTestDB(t)
+	seedDrop(t, db, 5)
+	repo := NewSQLiteOrderRepository(db)
+	ctx := context.Background()
+
+	// Drop sans commande : zéro (et pas une erreur).
+	if n, err := repo.CountActive(ctx, 1); err != nil || n != 0 {
+		t.Fatalf("0 commande attendue, %d obtenue (erreur : %v)", n, err)
+	}
+
+	// Deux acheteurs réservent : deux commandes actives.
+	for _, acheteur := range []int64{2, 3} {
+		if _, err := repo.Reserve(ctx, 1, acheteur, pendantLaVente); err != nil {
+			t.Fatalf("réservation de l'acheteur %d : %v", acheteur, err)
+		}
+	}
+	// Une troisième commande, expirée : insérée directement, elle ne doit pas compter.
+	_, err := db.Exec(`INSERT INTO orders (drop_id, buyer_id, status, reserved_at)
+		VALUES (1, 4, 'expired', ?)`, pendantLaVente.Format(time.RFC3339))
+	if err != nil {
+		t.Fatalf("insertion de la commande expirée : %v", err)
+	}
+
+	n, err := repo.CountActive(ctx, 1)
+	if err != nil {
+		t.Fatalf("CountActive a renvoyé une erreur : %v", err)
+	}
+	if n != 2 {
+		t.Errorf("2 commandes actives attendues, %d obtenue(s)", n)
+	}
+}
