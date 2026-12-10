@@ -81,6 +81,8 @@ func main() {
 	mux.HandleFunc("POST /drops/{id}/orders", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Create)))
 	mux.HandleFunc("POST /orders/{id}/cancel", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Cancel)))
 	mux.HandleFunc("POST /orders/{id}/pay", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Pay)))
+	// Statistiques d'un drop : réservées au vendeur (le service vérifie que c'est SON drop).
+	mux.HandleFunc("GET /drops/{id}/stats", requireAuth(handler.RequireRole(model.RoleSeller, orderHandler.DropStats)))
 
 	log.Println("Listening on http://localhost:" + cfg.Port)
 	// ListenAndServe bloque tant que le serveur tourne : il ne rend la main qu'en cas d'erreur.
