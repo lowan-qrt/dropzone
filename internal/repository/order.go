@@ -234,3 +234,32 @@ func (r *SQLiteOrderRepository) CountActive(ctx context.Context, dropID int64) (
 	}
 	return n, nil
 }
+
+// ExpireOlderThan passe à « expired » les réservations non payées créées avant cutoff.
+// Chaque commande expirée rend sa paire au stock, puisque expired n'est pas un statut actif.
+//
+// Tout se fait en UNE requête conditionnelle : on ne lit pas d'abord les commandes pour
+// les modifier ensuite, car une commande pourrait être payée ou annulée entre les deux.
+//
+// # Paramètres
+//
+//   - ctx    : contexte de la requête (annulation)
+//   - cutoff : date limite ; une réservation créée AVANT cette date a dépassé sa durée de vie
+//
+// # Retour
+//
+// Le nombre de commandes passées à expired, ou une erreur.
+func (r *SQLiteOrderRepository) ExpireOlderThan(ctx context.Context, cutoff time.Time) (int64, error) {
+	// Seules les commandes encore « reserved » expirent : une commande en cours de paiement
+	// ou payée ne doit jamais être touchée. Les dates sont du texte UTC (RFC3339) :
+	// les comparer lettre par lettre revient à les comparer dans le temps.
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE orders SET status = 'expired' WHERE status = 'reserved' AND reserved_at < ?`,
+		cutoff.UTC().Format(time.RFC3339),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("expiration des réservations : %w", err)
+	}
+	// RowsAffected donne le nombre de lignes réellement modifiées par la requête.
+	return res.RowsAffected()
+}
