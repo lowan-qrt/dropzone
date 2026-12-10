@@ -4,8 +4,9 @@ package service
 
 import (
 	"context"
-	"fmt"  // ajouté : pour envelopper l'erreur de comptage des commandes
-	"time" // pour time.Now() dans GetByID
+	"fmt"     // ajouté : pour envelopper l'erreur de comptage des commandes
+	"strings" // ajouté : pour refuser un nom de produit vide ou fait d'espaces
+	"time"    // pour time.Now() dans GetByID
 
 	"dropzone/internal/model"
 	"dropzone/internal/repository"
@@ -76,4 +77,59 @@ func (s *DropService) GetByID(ctx context.Context, id int64) (model.Drop, model.
 	remaining := d.Stock - actives
 
 	return d, d.Status(time.Now(), remaining), nil
+}
+
+// DropValidationError signale une donnée de drop invalide : le handler la traduira en 422.
+// Message est rédigé pour le client : il ne contient aucun détail interne.
+type DropValidationError struct {
+	Message string
+}
+
+// Error satisfait l'interface error.
+func (e *DropValidationError) Error() string {
+	return e.Message
+}
+
+// validateDrop applique les règles du guide : produit non vide, prix ≥ 0,
+// stock > 0, fermeture strictement après l'ouverture.
+// Elle renvoie la première règle non respectée, ou nil si tout est valide.
+func validateDrop(d model.Drop) error {
+	if strings.TrimSpace(d.Product) == "" {
+		return &DropValidationError{Message: "le produit est obligatoire"}
+	}
+	if d.Price < 0 {
+		return &DropValidationError{Message: "le prix ne peut pas être négatif"}
+	}
+	if d.Stock <= 0 {
+		return &DropValidationError{Message: "le stock doit être supérieur à 0"}
+	}
+	// After est strict : une fermeture égale à l'ouverture est refusée.
+	if !d.ClosesAt.After(d.OpensAt) {
+		return &DropValidationError{Message: "la fermeture doit être après l'ouverture"}
+	}
+	return nil
+}
+
+// Create valide puis enregistre un nouveau drop pour le vendeur donné.
+//
+// # Paramètres
+//
+//   - ctx      : contexte de la requête, transmis au repository (annulation)
+//   - sellerID : identifiant du vendeur, lu dans le JETON par le handler (jamais dans le corps)
+//   - d        : les données du drop envoyées par le client
+//
+// # Retour
+//
+// Le drop créé avec son id, une *DropValidationError si une règle n'est pas respectée
+// (le repository n'est alors pas appelé), ou l'erreur du repository.
+func (s *DropService) Create(ctx context.Context, sellerID int64, d model.Drop) (model.Drop, error) {
+	// Le client ne choisit ni l'id (attribué par la base) ni le vendeur (vient du jeton) :
+	// on écrase ce qu'il aurait pu envoyer.
+	d.ID = 0
+	d.SellerID = sellerID
+
+	if err := validateDrop(d); err != nil {
+		return model.Drop{}, err
+	}
+	return s.repo.Create(ctx, d)
 }

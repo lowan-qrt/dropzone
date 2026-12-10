@@ -15,9 +15,11 @@ import (
 // fakeDropRepo est un faux repository : il renvoie ce qu'on lui a configuré,
 // sans base de données.
 type fakeDropRepo struct {
-	drops []model.Drop // ce que List doit renvoyer
-	drop  model.Drop   // ajouté : ce que GetByID doit renvoyer
-	err   error        // l'erreur que List (et GetByID) doit renvoyer (nil = aucune)
+	drops     []model.Drop // ce que List doit renvoyer
+	drop      model.Drop   // ajouté : ce que GetByID doit renvoyer
+	err       error        // l'erreur que List (et GetByID) doit renvoyer (nil = aucune)
+	recu      model.Drop   // ajouté : le drop reçu par Create (pour vérifier le seller_id)
+	creations int          // ajouté : nombre d'appels à Create
 }
 
 // List satisfait l'interface repository.DropRepository.
@@ -30,11 +32,16 @@ func (f *fakeDropRepo) GetByID(ctx context.Context, id int64) (model.Drop, error
 	return f.drop, f.err
 }
 
-// Create satisfait l'interface repository.DropRepository (ajoutée à l'étape 4).
-// Elle renvoie le drop reçu avec l'id 1, ou l'erreur configurée.
+// Create satisfait l'interface repository.DropRepository.
+// Elle mémorise le drop reçu, compte les appels et renvoie le drop avec l'id 1 (ou l'erreur configurée).
 func (f *fakeDropRepo) Create(ctx context.Context, d model.Drop) (model.Drop, error) {
+	f.creations++
+	f.recu = d
+	if f.err != nil {
+		return model.Drop{}, f.err
+	}
 	d.ID = 1
-	return d, f.err
+	return d, nil
 }
 
 // fakeCompteur est un faux compteur de commandes actives : il renvoie ce qu'on lui a configuré
@@ -158,5 +165,85 @@ func TestDropService_GetByID_ErreurComptage(t *testing.T) {
 	_, _, err := service.GetByID(context.Background(), 1)
 	if !errors.Is(err, erreurBase) {
 		t.Fatalf("l'erreur du comptage devrait être transmise, obtenu : %v", err)
+	}
+}
+
+// TestDropService_Create_Validation vérifie chaque règle : une donnée invalide donne
+// une *DropValidationError, et le repository n'est jamais appelé.
+func TestDropService_Create_Validation(t *testing.T) {
+	valide := dropOuvert(5)
+	valide.Product = "Sneaker"
+	valide.Price = 15000
+
+	cas := []struct {
+		nom      string
+		modifier func(d *model.Drop) // ce qu'on casse dans le drop valide
+	}{
+		{"produit vide", func(d *model.Drop) { d.Product = "" }},
+		{"produit fait d'espaces", func(d *model.Drop) { d.Product = "   " }},
+		{"prix négatif", func(d *model.Drop) { d.Price = -1 }},
+		{"stock nul", func(d *model.Drop) { d.Stock = 0 }},
+		{"stock négatif", func(d *model.Drop) { d.Stock = -3 }},
+		{"fermeture égale à l'ouverture", func(d *model.Drop) { d.ClosesAt = d.OpensAt }},
+		{"fermeture avant l'ouverture", func(d *model.Drop) { d.ClosesAt = d.OpensAt.Add(-time.Hour) }},
+	}
+
+	for _, c := range cas {
+		t.Run(c.nom, func(t *testing.T) {
+			repo := &fakeDropRepo{}
+			service := NewDropService(repo, &fakeCompteur{})
+
+			d := valide // copie : chaque cas part du drop valide
+			c.modifier(&d)
+
+			_, err := service.Create(context.Background(), 1, d)
+
+			// errors.As : l'erreur est-elle une *DropValidationError ? (→ 422 dans le handler)
+			var errValidation *DropValidationError
+			if !errors.As(err, &errValidation) {
+				t.Fatalf("une DropValidationError était attendue, obtenu : %v", err)
+			}
+			if repo.creations != 0 {
+				t.Errorf("le repository ne doit pas être appelé pour un drop invalide (%d appel(s))", repo.creations)
+			}
+		})
+	}
+}
+
+// TestDropService_Create_Succes vérifie que le seller_id vient du paramètre (le jeton),
+// et pas du drop envoyé par le client.
+func TestDropService_Create_Succes(t *testing.T) {
+	repo := &fakeDropRepo{}
+	service := NewDropService(repo, &fakeCompteur{})
+
+	d := dropOuvert(5)
+	d.Product = "Sneaker"
+	d.Price = 0     // prix 0 autorisé (règle : prix ≥ 0)
+	d.SellerID = 99 // tentative du client de se faire passer pour un autre vendeur
+
+	cree, err := service.Create(context.Background(), 7, d)
+	if err != nil {
+		t.Fatalf("Create a renvoyé une erreur : %v", err)
+	}
+	if repo.recu.SellerID != 7 {
+		t.Errorf("seller_id %d attendu (celui du jeton), %d transmis au repository", 7, repo.recu.SellerID)
+	}
+	if cree.ID != 1 {
+		t.Errorf("id 1 attendu, obtenu %d", cree.ID)
+	}
+}
+
+// TestDropService_Create_ErreurRepository vérifie que l'erreur du repository est transmise
+// (le handler en fera un 500 générique).
+func TestDropService_Create_ErreurRepository(t *testing.T) {
+	erreurBase := errors.New("base indisponible")
+	service := NewDropService(&fakeDropRepo{err: erreurBase}, &fakeCompteur{})
+
+	d := dropOuvert(5)
+	d.Product = "Sneaker"
+
+	_, err := service.Create(context.Background(), 1, d)
+	if !errors.Is(err, erreurBase) {
+		t.Fatalf("l'erreur du repository devrait être transmise, obtenu : %v", err)
 	}
 }
