@@ -65,12 +65,35 @@ Un identifiant illisible dans l'URL (texte, `0`, négatif) donne toujours `404`.
 | `GET /health` | public | 200 | — |
 | `POST /auth/register` | public | 201 | 400, 409 (e-mail déjà pris), 422 |
 | `POST /auth/login` | public | 200 `{"token": "..."}` | 400, 401 |
-| `GET /drops` | public | 200 | 400 |
-| `GET /drops/{id}` | public | 200 | 404 |
-| `POST /drops` | vendeur | 201 | 400, 401, 403, 422 |
-| `PATCH /drops/{id}` et `DELETE /drops/{id}` | vendeur du drop | 200, 204 | 401, 403, 404, 409 |
+| `GET /drops` | public | 200, tableau de drops du plus récent au plus ancien (`[]` s'il n'y en a aucun) | 500 |
+| `GET /drops/{id}` | public | 200, le drop et son `status` | 404 |
 
-> Les routes `GET /drops`, `GET /drops/{id}`, `POST /drops`, `PATCH` et `DELETE` sont développées par la partie A : leur comportement définitif (pagination, statut du drop, création) est documenté dans sa PR et complétera ce tableau à la fusion.
+**Statut d'un drop.** `GET /drops/{id}` ajoute au drop un champ `status`, **calculé à chaque lecture** et jamais stocké (il deviendrait faux dès que l'heure tourne) :
+
+| `status` | Signification |
+|---|---|
+| `upcoming` | la vente n'a pas encore commencé |
+| `live` | la vente est ouverte et il reste au moins une paire |
+| `sold_out` | la vente est ouverte mais toutes les paires sont prises |
+| `closed` | l'heure de fermeture est passée (l'instant de fermeture est inclus) |
+
+Les paires restantes se calculent comme dans la note d'architecture : `stock − commandes actives`. Le champ `status` n'apparaît que sur `GET /drops/{id}`, pas dans la liste.
+
+```json
+{"id": 1, "product": "Sneaker X", "description": "Edition limitee", "price": 12000, "stock": 3,
+ "opens_at": "2020-01-01T00:00:00Z", "closes_at": "2099-01-01T00:00:00Z", "seller_id": 1, "status": "live"}
+```
+
+Le prix est en centimes, les dates sont en UTC au format RFC 3339 (`2099-01-01T00:00:00Z`).
+
+**Pas encore disponible** (prévu par le sujet, absent du code actuel : ces routes répondent `405 Method Not Allowed`) :
+
+- `POST /drops` : création d'un drop par un vendeur (201 + `Location`, erreurs 401, 403, 422). La création et sa validation existent dans le service et le repository, mais aucune route n'est branchée.
+- `PATCH /drops/{id}` et `DELETE /drops/{id}` : modification et suppression par le vendeur du drop (200 et 204, erreurs 403, 404, 409 si le drop est déjà ouvert).
+- La pagination et le filtre de `GET /drops` (`?status=…&page=…&limit=…`) : ces paramètres sont ignorés pour l'instant et la réponse n'est jamais un `400`.
+- `GET /me/orders` : la liste paginée de ses commandes, qui attend cette pagination.
+
+En attendant `POST /drops`, un drop se crée directement dans la base (voir l'exemple de session).
 
 ### Commandes et concurrence (partie B)
 
@@ -87,8 +110,6 @@ Réponse de `GET /drops/{id}/stats` (montants en centimes) :
 ```json
 {"stock": 100, "reserved": 3, "payment_pending": 0, "paid": 94, "remaining": 3, "revenue": 940000}
 ```
-
-`GET /me/orders` (liste paginée de ses commandes) arrivera avec la pagination de la partie A.
 
 ### Cycle de vie d'une commande
 
@@ -114,16 +135,25 @@ curl -X POST localhost:8080/auth/register -H 'Content-Type: application/json' \
 curl -X POST localhost:8080/auth/register -H 'Content-Type: application/json' \
   -d '{"email":"alice@test.fr","password":"motdepasse123","role":"buyer"}'
 
-# 2. Connexion : le jeton est dans la réponse
+# 2. Un drop de 100 paires, ouvert, appartenant au vendeur.
+#    POST /drops n'existe pas encore : on l'insère directement dans la base avec sqlite3
+#    (l'outil en ligne de commande de SQLite, installé par défaut sur macOS et la plupart
+#    des Linux). Prix en centimes, dates en UTC au format RFC 3339.
+sqlite3 dropzone.db "INSERT INTO drops (product, description, price, stock, opens_at, closes_at, seller_id)
+  VALUES ('Sneaker X', 'Edition limitee', 12000, 100, '2020-01-01T00:00:00Z', '2099-01-01T00:00:00Z',
+          (SELECT id FROM users WHERE email = 'vendeur@test.fr'));"
+curl localhost:8080/drops/1        # "status":"live"
+
+# 3. Connexion : le jeton est dans la réponse
 curl -X POST localhost:8080/auth/login -H 'Content-Type: application/json' \
   -d '{"email":"alice@test.fr","password":"motdepasse123"}'
 # {"token":"eyJ..."}   -> à exporter : export TOKEN=eyJ...
 
-# 3. Réserver une paire du drop 1, puis la payer
+# 4. Réserver une paire du drop 1, puis la payer
 curl -X POST localhost:8080/drops/1/orders -H "Authorization: Bearer $TOKEN"
 curl -X POST localhost:8080/orders/1/pay    -H "Authorization: Bearer $TOKEN"   # 202 tout de suite
 
-# 4. Relire la commande : le worker a terminé, elle est « paid » (ou « payment_failed »)
+# 5. Relire la commande : le worker a terminé, elle est « paid » (ou « payment_failed »)
 curl localhost:8080/orders/1 -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -150,7 +180,18 @@ Bilan du drop 1 : stock 100 · payées 94 · refusées 6 · restantes 6 · chiff
 Invariant respecté : 94 ≤ 100 ✔
 ```
 
-**Le drop attaqué doit appartenir au vendeur du simulateur.** Les statistiques sont réservées au vendeur du drop : créez donc le drop avec le compte `vendeur-rush@rush.test` (mot de passe `rush-mot-de-passe-123`, créé par `rush` s'il n'existe pas), ou indiquez le vôtre avec `-seller-email` et `-seller-password`.
+**Le drop attaqué doit appartenir au vendeur du simulateur.** Les statistiques sont réservées au vendeur du drop : le drop doit donc appartenir au compte `vendeur-rush@rush.test` (mot de passe `rush-mot-de-passe-123`), ou à votre vendeur, que vous indiquez avec `-seller-email` et `-seller-password`.
+
+Le simulateur n'inscrit ce vendeur qu'au moment où il se lance, or le drop doit déjà exister. Tant que `POST /drops` n'est pas disponible, préparez les deux à la main (le simulateur réutilisera le compte, un `409` à son inscription est normal) :
+
+```bash
+curl -X POST localhost:8080/auth/register -H 'Content-Type: application/json' \
+  -d '{"email":"vendeur-rush@rush.test","password":"rush-mot-de-passe-123","role":"seller"}'
+
+sqlite3 dropzone.db "INSERT INTO drops (product, description, price, stock, opens_at, closes_at, seller_id)
+  VALUES ('Sneaker Rush', 'Test de ruee', 10000, 100, '2020-01-01T00:00:00Z', '2099-01-01T00:00:00Z',
+          (SELECT id FROM users WHERE email = 'vendeur-rush@rush.test'));"
+```
 
 | Option | Rôle | Défaut |
 |---|---|---|
