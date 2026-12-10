@@ -3,13 +3,17 @@
 package main
 
 import (
+	"context"
 	"dropzone/internal/config"
 	"dropzone/internal/database"
 	"dropzone/internal/handler"
+	"dropzone/internal/model"
 	"dropzone/internal/repository"
 	"dropzone/internal/service"
+	"dropzone/internal/worker"
 	"log"
 	"net/http"
+	"time"
 )
 
 // main est le point d'entrée : il assemble les couches puis démarre le serveur HTTP.
@@ -38,6 +42,17 @@ func main() {
 	authService := service.NewAuthService(userRepo, cfg.JWTSecret)
 	authHandler := handler.NewAuthHandler(authService)
 
+	// --- Commandes : assemblage ---
+	// Une seule instance du service pour tout le programme : son verrou (sync.Mutex)
+	// ne protège le stock que si toutes les requêtes passent par le même.
+	orderRepo := repository.NewSQLiteOrderRepository(db)
+	orderService := service.NewOrderService(orderRepo)
+	orderHandler := handler.NewOrderHandler(orderService)
+
+	// Goroutine de fond : expire les réservations non payées (délai : RESERVATION_TTL).
+	expirer := worker.NewExpirer(orderRepo, cfg.ReservationTTL, time.Second)
+	go expirer.Run(context.Background())
+
 	// Routeur : associe « MÉTHODE /chemin » à la fonction qui traite la requête.
 	// {id} est un segment variable, lisible plus tard avec r.PathValue("id").
 	mux := http.NewServeMux()
@@ -49,6 +64,13 @@ func main() {
 	// Routes publiques : pas de jeton pour s'inscrire ou se connecter.
 	mux.HandleFunc("POST /auth/register", authHandler.Register)
 	mux.HandleFunc("POST /auth/login", authHandler.Login)
+
+	// --- Commandes : routes ---
+	// Les middlewares s'empilent comme des couches d'oignon : la requête traverse d'abord
+	// requireAuth (jeton valide, identité rangée dans le contexte), puis RequireRole
+	// (rôle acheteur), et seulement ensuite le handler.
+	requireAuth := handler.RequireAuth(cfg.JWTSecret)
+	mux.HandleFunc("POST /drops/{id}/orders", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Create)))
 
 	log.Println("Listening on http://localhost:" + cfg.Port)
 	// ListenAndServe bloque tant que le serveur tourne : il ne rend la main qu'en cas d'erreur.
