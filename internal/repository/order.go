@@ -91,6 +91,20 @@ type OrderRepository interface {
 	// true si la commande a été modifiée ; false si son statut avait déjà changé
 	// (annulée, payée ou expirée par quelqu'un d'autre entre-temps) ; ou une erreur.
 	UpdateStatus(ctx context.Context, id int64, from, to model.OrderStatus) (bool, error)
+
+	// StatsByDrop renvoie les statistiques d'un drop : son stock, ses commandes comptées par
+	// statut, les paires restantes et le chiffre d'affaires. Le vendeur du drop est renvoyé
+	// dans DropStats.SellerID (le service s'en sert pour refuser les autres vendeurs).
+	//
+	// # Paramètres
+	//
+	//   - ctx    : contexte de la requête (annulation)
+	//   - dropID : identifiant du drop
+	//
+	// # Retour
+	//
+	// Les statistiques, ou ErrDropNotFound si le drop n'existe pas.
+	StatsByDrop(ctx context.Context, dropID int64) (model.DropStats, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -403,4 +417,86 @@ func (r *SQLiteOrderRepository) MarkPaid(ctx context.Context, id int64, paidAt t
 		return false, fmt.Errorf("lecture du nombre de lignes modifiées : %w", err)
 	}
 	return n == 1, nil
+}
+
+// StatsByDrop renvoie les statistiques d'un drop : stock, commandes par statut, paires
+// restantes et chiffre d'affaires.
+//
+// Une SEULE requête lit le drop et compte ses commandes : c'est une photo cohérente, qu'aucune
+// réservation ne peut couper en deux. Le LEFT JOIN garde le drop même sans commande (une ligne
+// avec un statut NULL), alors qu'un simple JOIN ne renverrait rien et ferait croire que le
+// drop n'existe pas. GROUP BY donne une ligne par statut, avec son nombre de commandes.
+//
+// # Paramètres
+//
+//   - ctx    : contexte de la requête (annulation)
+//   - dropID : identifiant du drop
+//
+// # Retour
+//
+// Les statistiques, ou ErrDropNotFound si le drop n'existe pas.
+func (r *SQLiteOrderRepository) StatsByDrop(ctx context.Context, dropID int64) (model.DropStats, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT d.seller_id, d.stock, d.price, o.status, COUNT(o.id)
+		 FROM drops d
+		 LEFT JOIN orders o ON o.drop_id = d.id
+		 WHERE d.id = ?
+		 GROUP BY o.status`, dropID,
+	)
+	if err != nil {
+		return model.DropStats{}, fmt.Errorf("lecture des statistiques : %w", err)
+	}
+	// Obligatoire : une requête à plusieurs lignes garde la connexion tant que rows n'est pas
+	// fermé. Avec une seule connexion (SetMaxOpenConns(1)), l'oublier bloquerait tout le programme.
+	defer rows.Close()
+
+	var stats model.DropStats
+	// Prix d'une paire, en centimes (le même sur toutes les lignes).
+	var prix int
+	// Devient vrai dès qu'une ligne existe : sinon, le drop n'existe pas.
+	trouve := false
+
+	// rows.Next() passe à la ligne suivante et renvoie false quand il n'y en a plus.
+	for rows.Next() {
+		trouve = true
+
+		// statut vaut NULL (donc Valid = false) pour un drop sans aucune commande.
+		var statut sql.NullString
+		var nb int // nombre de commandes ayant ce statut
+
+		// Les adresses, dans l'ordre exact du SELECT : seller_id, stock, price, status, COUNT.
+		if err := rows.Scan(&stats.SellerID, &stats.Stock, &prix, &statut, &nb); err != nil {
+			return model.DropStats{}, fmt.Errorf("lecture d'une ligne de statistiques : %w", err)
+		}
+
+		// Chaque ligne concerne un statut : on range son nombre dans le bon champ.
+		// Les statuts qui rendent la paire (payment_failed, expired, cancelled) ne sont pas
+		// comptés ici : ils n'occupent plus de paire.
+		switch model.OrderStatus(statut.String) {
+		case model.StatusReserved:
+			stats.Reserved = nb
+		case model.StatusPaymentPending:
+			stats.PaymentPending = nb
+		case model.StatusPaid:
+			stats.Paid = nb
+		}
+	}
+	// rows.Next() s'arrête aussi sur une erreur (connexion coupée...) : on la vérifie.
+	if err := rows.Err(); err != nil {
+		return model.DropStats{}, fmt.Errorf("lecture des statistiques : %w", err)
+	}
+
+	// Aucune ligne : le drop n'existe pas.
+	if !trouve {
+		return model.DropStats{}, ErrDropNotFound
+	}
+
+	// Paires restantes : le stock moins les commandes qui occupent une paire (même règle que
+	// CountActive). Jamais ramené à 0 : un nombre NÉGATIF révélerait une survente.
+	stats.Remaining = stats.Stock - stats.Reserved - stats.PaymentPending - stats.Paid
+
+	// Chiffre d'affaires en centimes : le prix d'une paire multiplié par le nombre de commandes payées.
+	stats.Revenue = prix * stats.Paid
+
+	return stats, nil
 }

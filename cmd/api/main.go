@@ -98,6 +98,8 @@ func main() {
 	mux.HandleFunc("GET /orders/{id}", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Get)))
 	mux.HandleFunc("POST /orders/{id}/cancel", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Cancel)))
 	mux.HandleFunc("POST /orders/{id}/pay", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Pay)))
+	// Statistiques d'un drop : réservées au vendeur (le service vérifie que c'est SON drop).
+	mux.HandleFunc("GET /drops/{id}/stats", requireAuth(handler.RequireRole(model.RoleSeller, orderHandler.DropStats)))
 
 	// --- Démarrage du serveur et arrêt propre ---
 	srv := &http.Server{

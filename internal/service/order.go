@@ -22,6 +22,7 @@ var (
 	ErrNotOrderOwner       = errors.New("cette commande n'appartient pas à cet acheteur") // 403
 	ErrOrderStatusConflict = errors.New("statut de la commande incompatible")             // 409
 	ErrPaymentBusy         = errors.New("file de paiement saturée ou arrêtée")            // 503
+	ErrNotDropSeller       = errors.New("ce drop n'appartient pas à ce vendeur")          // 403
 )
 
 // PaymentQueue : la file d'attente des paiements, vue par le service (le contrat, rien de plus).
@@ -197,6 +198,34 @@ func (s *OrderService) Pay(ctx context.Context, orderID, buyerID int64) (model.O
 
 	order.Status = model.StatusPaymentPending
 	return order, nil
+}
+
+// Stats renvoie les statistiques d'un drop à son vendeur.
+//
+// L'ordre des vérifications compte : d'abord on lit (le drop existe-t-il ? sinon 404), ensuite
+// seulement on compare le vendeur (403). Un autre vendeur ne voit donc jamais aucun chiffre.
+//
+// # Paramètres
+//
+//   - ctx      : contexte de la requête, transmis au repository (annulation)
+//   - dropID   : identifiant du drop
+//   - sellerID : identifiant du vendeur qui demande les statistiques (vient du jeton)
+//
+// # Retour
+//
+// Les statistiques, ou l'une de ces erreurs :
+//   - repository.ErrDropNotFound : le drop n'existe pas (404)
+//   - ErrNotDropSeller : le drop appartient à un autre vendeur (403)
+func (s *OrderService) Stats(ctx context.Context, dropID, sellerID int64) (model.DropStats, error) {
+	stats, err := s.orders.StatsByDrop(ctx, dropID)
+	if err != nil {
+		return model.DropStats{}, err
+	}
+
+	if stats.SellerID != sellerID {
+		return model.DropStats{}, ErrNotDropSeller
+	}
+	return stats, nil
 }
 
 // Get renvoie une commande à son acheteur : le seul à pouvoir la lire.
