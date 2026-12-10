@@ -49,6 +49,13 @@ func (f *fakeOrderService) Pay(ctx context.Context, orderID, buyerID int64) (mod
 	return f.order, f.err
 }
 
+// Get satisfait l'interface OrderService du handler.
+func (f *fakeOrderService) Get(ctx context.Context, orderID, buyerID int64) (model.Order, error) {
+	f.appels++
+	f.orderID, f.buyerID = orderID, buyerID
+	return f.order, f.err
+}
+
 // Cancel satisfait l'interface OrderService du handler.
 func (f *fakeOrderService) Cancel(ctx context.Context, orderID, buyerID int64) (model.Order, error) {
 	f.appels++
@@ -451,6 +458,98 @@ func TestOrderHandler_DropStats_SansUtilisateurEtIdIllisible(t *testing.T) {
 	}
 	for _, id := range []string{"abc", "0", "-3"} {
 		if rec := appelerStats(h, id, true); rec.Code != http.StatusNotFound {
+			t.Errorf("id %q : code %d attendu, %d obtenu", id, http.StatusNotFound, rec.Code)
+		}
+	}
+	if service.appels != 0 {
+		t.Error("le service ne doit jamais être appelé dans ces cas")
+	}
+}
+
+// appelerGet simule GET /orders/{id} et renvoie la réponse enregistrée.
+//
+// # Paramètres
+//
+//   - h         : le handler à tester
+//   - idDansURL : valeur de {id} dans l'URL
+//   - connecte  : true = l'acheteur 7 est dans le contexte, comme après RequireAuth
+func appelerGet(h *OrderHandler, idDansURL string, connecte bool) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/orders/"+idDansURL, nil)
+	req.SetPathValue("id", idDansURL)
+	if connecte {
+		req = req.WithContext(ContextWithUser(req.Context(), 7, model.RoleBuyer))
+	}
+	rec := httptest.NewRecorder()
+	h.Get(rec, req)
+	return rec
+}
+
+// TestOrderHandler_Get_Succes vérifie le 200, la commande en JSON, et que la commande de l'URL
+// et l'acheteur du jeton arrivent au service.
+func TestOrderHandler_Get_Succes(t *testing.T) {
+	service := &fakeOrderService{order: model.Order{ID: 5, DropID: 1, BuyerID: 7, Status: model.StatusPaid}}
+	h := NewOrderHandler(service)
+
+	rec := appelerGet(h, "5", true)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code %d attendu, %d obtenu", http.StatusOK, rec.Code)
+	}
+	var order model.Order
+	if err := json.NewDecoder(rec.Body).Decode(&order); err != nil {
+		t.Fatalf("JSON invalide : %v", err)
+	}
+	if order.ID != 5 || order.Status != model.StatusPaid {
+		t.Errorf("commande inattendue : %+v", order)
+	}
+	if service.orderID != 5 || service.buyerID != 7 {
+		t.Errorf("service appelé avec commande %d / acheteur %d, attendu 5 / 7", service.orderID, service.buyerID)
+	}
+}
+
+// TestOrderHandler_Get_Erreurs vérifie le code HTTP de chaque erreur de lecture.
+func TestOrderHandler_Get_Erreurs(t *testing.T) {
+	cas := []struct {
+		nom     string
+		err     error
+		attendu int
+	}{
+		{"commande inexistante", repository.ErrNotFound, http.StatusNotFound},
+		{"commande d'un autre acheteur", service.ErrNotOrderOwner, http.StatusForbidden},
+		{"erreur technique", errors.New("table orders introuvable"), http.StatusInternalServerError},
+	}
+
+	for _, c := range cas {
+		t.Run(c.nom, func(t *testing.T) {
+			h := NewOrderHandler(&fakeOrderService{err: c.err})
+
+			rec := appelerGet(h, "5", true)
+
+			if rec.Code != c.attendu {
+				t.Fatalf("code %d attendu, %d obtenu", c.attendu, rec.Code)
+			}
+			var apiErr APIError
+			if err := json.NewDecoder(rec.Body).Decode(&apiErr); err != nil {
+				t.Fatalf("JSON invalide : %v", err)
+			}
+			if apiErr.Message == "table orders introuvable" {
+				t.Error("le message interne ne doit pas être renvoyé au client")
+			}
+		})
+	}
+}
+
+// TestOrderHandler_Get_SansUtilisateurEtIdIllisible vérifie le 401 sans identité et le 404
+// pour un {id} illisible (texte, zéro, négatif), sans jamais appeler le service.
+func TestOrderHandler_Get_SansUtilisateurEtIdIllisible(t *testing.T) {
+	service := &fakeOrderService{}
+	h := NewOrderHandler(service)
+
+	if rec := appelerGet(h, "5", false); rec.Code != http.StatusUnauthorized {
+		t.Errorf("sans utilisateur : code %d attendu, %d obtenu", http.StatusUnauthorized, rec.Code)
+	}
+	for _, id := range []string{"abc", "0", "-3"} {
+		if rec := appelerGet(h, id, true); rec.Code != http.StatusNotFound {
 			t.Errorf("id %q : code %d attendu, %d obtenu", id, http.StatusNotFound, rec.Code)
 		}
 	}

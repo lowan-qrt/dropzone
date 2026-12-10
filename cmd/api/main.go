@@ -37,7 +37,10 @@ func main() {
 
 	// Assemblage des couches, du bas vers le haut
 	dropRepo := repository.NewSQLiteDropRepository(db)
-	dropService := service.NewDropService(dropRepo)
+
+	// Le repository des commandes sert à compter les commandes actives (stock restant).
+	// Instance dédiée : il ne garde que db, en créer deux est sans risque.
+	dropService := service.NewDropService(dropRepo, repository.NewSQLiteOrderRepository(db))
 	dropHandler := handler.NewDropHandler(dropService)
 
 	// --- Authentification et drops : assemblage ---
@@ -95,6 +98,7 @@ func main() {
 	// (rôle acheteur), et seulement ensuite le handler.
 	requireAuth := handler.RequireAuth(cfg.JWTSecret)
 	mux.HandleFunc("POST /drops/{id}/orders", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Create)))
+	mux.HandleFunc("GET /orders/{id}", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Get)))
 	mux.HandleFunc("POST /orders/{id}/cancel", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Cancel)))
 	mux.HandleFunc("POST /orders/{id}/pay", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Pay)))
 	// Statistiques d'un drop : réservées au vendeur (le service vérifie que c'est SON drop).

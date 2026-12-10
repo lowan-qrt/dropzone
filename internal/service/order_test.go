@@ -339,3 +339,45 @@ func TestOrderService_Stats(t *testing.T) {
 		})
 	}
 }
+
+// TestOrderService_Get vérifie les règles de GET /orders/{id} : la commande existe (404),
+// elle est à l'acheteur (403), et rien ne fuite quand elle est à un autre.
+func TestOrderService_Get(t *testing.T) {
+	erreurBase := errors.New("base indisponible")
+	commande := model.Order{ID: 5, DropID: 1, BuyerID: 9, Status: model.StatusPaid}
+
+	cas := []struct {
+		nom      string
+		repo     *fakeOrderRepo
+		acheteur int64 // l'acheteur qui demande la commande
+		attendu  error // l'erreur attendue (nil = succès)
+	}{
+		{"sa propre commande", &fakeOrderRepo{commande: commande}, 9, nil},
+		{"commande inexistante", &fakeOrderRepo{lectureErr: repository.ErrNotFound}, 9, repository.ErrNotFound},
+		{"commande d'un autre acheteur", &fakeOrderRepo{commande: commande}, 4, ErrNotOrderOwner},
+		{"erreur technique", &fakeOrderRepo{lectureErr: erreurBase}, 9, erreurBase},
+	}
+
+	for _, c := range cas {
+		t.Run(c.nom, func(t *testing.T) {
+			service := NewOrderService(c.repo, nil)
+
+			order, err := service.Get(context.Background(), 5, c.acheteur)
+
+			if !errors.Is(err, c.attendu) {
+				t.Fatalf("erreur attendue %v, obtenue %v", c.attendu, err)
+			}
+			if c.attendu == nil && order != commande {
+				t.Errorf("commande %+v attendue, %+v obtenue", commande, order)
+			}
+			// Un refus ne doit jamais laisser filtrer la commande d'un autre acheteur.
+			if c.attendu != nil && order != (model.Order{}) {
+				t.Errorf("aucune donnée ne devait être renvoyée, obtenu %+v", order)
+			}
+			// Une lecture ne modifie jamais rien.
+			if c.repo.majAppels != 0 {
+				t.Errorf("aucun changement de statut attendu, %d appel(s) à UpdateStatus", c.repo.majAppels)
+			}
+		})
+	}
+}
