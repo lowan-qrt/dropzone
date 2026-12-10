@@ -207,3 +207,47 @@ func TestOrderRepository_Concurrence_BaseSeule(t *testing.T) {
 		t.Errorf("%d commandes actives en base, %d attendues", actives, stock)
 	}
 }
+
+// TestOrderService_Cancel_Concurrent lance 20 annulations simultanées de la MÊME commande :
+// la requête conditionnelle (UPDATE ... WHERE status = 'reserved') n'en laisse passer qu'une,
+// les 19 autres reçoivent un conflit (409). Même technique pour le paiement et l'expiration.
+func TestOrderService_Cancel_Concurrent(t *testing.T) {
+	const tentatives = 20
+
+	db := testutil.NewDB(t)
+	acheteurs := seedConcurrence(t, db, 5, 1)
+	service := NewOrderService(repository.NewSQLiteOrderRepository(db))
+
+	order, err := service.Reserve(context.Background(), 1, acheteurs[0])
+	if err != nil {
+		t.Fatalf("réservation : %v", err)
+	}
+
+	var reussies, conflits, autres atomic.Int64
+	var wg sync.WaitGroup
+	for i := 0; i < tentatives; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := service.Cancel(context.Background(), order.ID, acheteurs[0])
+			switch {
+			case err == nil:
+				reussies.Add(1)
+			case errors.Is(err, ErrOrderStatusConflict):
+				conflits.Add(1)
+			default:
+				autres.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if reussies.Load() != 1 || conflits.Load() != tentatives-1 || autres.Load() != 0 {
+		t.Errorf("1 annulation et %d conflits attendus, obtenu %d / %d (autres : %d)",
+			tentatives-1, reussies.Load(), conflits.Load(), autres.Load())
+	}
+	// La paire est rendue : plus aucune commande active.
+	if actives := compterActives(t, db); actives != 0 {
+		t.Errorf("0 commande active attendue après l'annulation, %d obtenue(s)", actives)
+	}
+}

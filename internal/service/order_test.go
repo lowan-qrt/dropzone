@@ -22,6 +22,14 @@ type fakeOrderRepo struct {
 	dropID  int64       // dernier drop reçu
 	buyerID int64       // dernier acheteur reçu
 	now     time.Time   // dernière heure reçue
+
+	commande   model.Order       // ce que GetByID doit renvoyer
+	lectureErr error             // l'erreur que GetByID doit renvoyer
+	modifiee   bool              // ce qu'UpdateStatus doit renvoyer (true = la commande a été modifiée)
+	majErr     error             // l'erreur qu'UpdateStatus doit renvoyer
+	majDe      model.OrderStatus // dernier statut de départ reçu par UpdateStatus
+	majVers    model.OrderStatus // dernier nouveau statut reçu par UpdateStatus
+	majAppels  int               // nombre d'appels à UpdateStatus
 }
 
 // Reserve satisfait l'interface repository.OrderRepository.
@@ -33,6 +41,18 @@ func (f *fakeOrderRepo) Reserve(ctx context.Context, dropID, buyerID int64, now 
 // CountActive satisfait l'interface repository.OrderRepository (inutilisée par ces tests).
 func (f *fakeOrderRepo) CountActive(ctx context.Context, dropID int64) (int, error) {
 	return 0, nil
+}
+
+// GetByID satisfait l'interface repository.OrderRepository.
+func (f *fakeOrderRepo) GetByID(ctx context.Context, id int64) (model.Order, error) {
+	return f.commande, f.lectureErr
+}
+
+// UpdateStatus satisfait l'interface repository.OrderRepository.
+func (f *fakeOrderRepo) UpdateStatus(ctx context.Context, id int64, from, to model.OrderStatus) (bool, error) {
+	f.majAppels++
+	f.majDe, f.majVers = from, to
+	return f.modifiee, f.majErr
 }
 
 // TestOrderService_Reserve_Transmet vérifie que le service transmet les identifiants,
@@ -112,6 +132,16 @@ func (f *fakeRepoLent) CountActive(ctx context.Context, dropID int64) (int, erro
 	return 0, nil
 }
 
+// GetByID satisfait l'interface repository.OrderRepository (inutilisée par ce test).
+func (f *fakeRepoLent) GetByID(ctx context.Context, id int64) (model.Order, error) {
+	return model.Order{}, nil
+}
+
+// UpdateStatus satisfait l'interface repository.OrderRepository (inutilisée par ce test).
+func (f *fakeRepoLent) UpdateStatus(ctx context.Context, id int64, from, to model.OrderStatus) (bool, error) {
+	return false, nil
+}
+
 // TestOrderService_Reserve_Verrou lance 20 réservations en même temps et vérifie
 // qu'elles ne se chevauchent jamais. Sans le mutex du service, ce test échoue :
 // c'est la réponse à « que se passe-t-il si on retire ce mutex ? ».
@@ -132,5 +162,53 @@ func TestOrderService_Reserve_Verrou(t *testing.T) {
 
 	if repo.chevauchement.Load() {
 		t.Error("deux réservations se sont exécutées en même temps : le mutex ne protège pas")
+	}
+}
+
+// TestOrderService_Cancel vérifie, cas par cas, les règles de l'annulation :
+// existence (404), propriétaire (403), statut encore « reserved » (409), succès.
+func TestOrderService_Cancel(t *testing.T) {
+	erreurBase := errors.New("base indisponible")
+	// Une commande « reserved » de l'acheteur 9 : c'est le point de départ de la plupart des cas.
+	commande := model.Order{ID: 5, DropID: 1, BuyerID: 9, Status: model.StatusReserved}
+
+	cas := []struct {
+		nom          string
+		repo         *fakeOrderRepo
+		acheteur     int64 // l'acheteur qui demande l'annulation
+		attendu      error // l'erreur attendue (nil = succès)
+		majAttendues int   // nombre d'appels attendus à UpdateStatus
+	}{
+		{"succès", &fakeOrderRepo{commande: commande, modifiee: true}, 9, nil, 1},
+		{"commande inexistante", &fakeOrderRepo{lectureErr: repository.ErrNotFound}, 9, repository.ErrNotFound, 0},
+		{"commande d'un autre acheteur", &fakeOrderRepo{commande: commande, modifiee: true}, 4, ErrNotOrderOwner, 0},
+		{"plus « reserved » (payée, expirée…)", &fakeOrderRepo{commande: commande, modifiee: false}, 9, ErrOrderStatusConflict, 1},
+		{"erreur technique à la lecture", &fakeOrderRepo{lectureErr: erreurBase}, 9, erreurBase, 0},
+		{"erreur technique à la modification", &fakeOrderRepo{commande: commande, majErr: erreurBase}, 9, erreurBase, 1},
+	}
+
+	for _, c := range cas {
+		t.Run(c.nom, func(t *testing.T) {
+			service := NewOrderService(c.repo)
+
+			order, err := service.Cancel(context.Background(), 5, c.acheteur)
+
+			if !errors.Is(err, c.attendu) {
+				t.Fatalf("erreur attendue %v, obtenue %v", c.attendu, err)
+			}
+			// Jamais de modification pour un refus de propriété ou une commande introuvable.
+			if c.repo.majAppels != c.majAttendues {
+				t.Errorf("%d appel(s) à UpdateStatus attendu(s), %d obtenu(s)", c.majAttendues, c.repo.majAppels)
+			}
+			if c.attendu == nil {
+				if order.Status != model.StatusCancelled {
+					t.Errorf("statut %q attendu, %q obtenu", model.StatusCancelled, order.Status)
+				}
+				// L'annulation ne part que de « reserved » vers « cancelled ».
+				if c.repo.majDe != model.StatusReserved || c.repo.majVers != model.StatusCancelled {
+					t.Errorf("UpdateStatus appelé avec %q -> %q", c.repo.majDe, c.repo.majVers)
+				}
+			}
+		})
 	}
 }

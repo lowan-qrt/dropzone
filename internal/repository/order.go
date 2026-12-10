@@ -63,6 +63,34 @@ type OrderRepository interface {
 	//
 	// Le nombre de commandes actives (0 si le drop n'a aucune commande ou n'existe pas).
 	CountActive(ctx context.Context, dropID int64) (int, error)
+
+	// GetByID renvoie la commande d'identifiant id.
+	//
+	// # Paramètres
+	//
+	//   - ctx : contexte de la requête (annulation)
+	//   - id  : identifiant de la commande
+	//
+	// # Retour
+	//
+	// La commande, ou ErrNotFound si elle n'existe pas.
+	GetByID(ctx context.Context, id int64) (model.Order, error)
+
+	// UpdateStatus passe la commande du statut « from » au statut « to », SEULEMENT si elle
+	// est encore à « from » au moment de la modification (une seule requête conditionnelle).
+	//
+	// # Paramètres
+	//
+	//   - ctx  : contexte de la requête (annulation)
+	//   - id   : identifiant de la commande
+	//   - from : statut que la commande doit avoir pour être modifiée
+	//   - to   : nouveau statut
+	//
+	// # Retour
+	//
+	// true si la commande a été modifiée ; false si son statut avait déjà changé
+	// (annulée, payée ou expirée par quelqu'un d'autre entre-temps) ; ou une erreur.
+	UpdateStatus(ctx context.Context, id int64, from, to model.OrderStatus) (bool, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -262,4 +290,88 @@ func (r *SQLiteOrderRepository) ExpireOlderThan(ctx context.Context, cutoff time
 	}
 	// RowsAffected donne le nombre de lignes réellement modifiées par la requête.
 	return res.RowsAffected()
+}
+
+// GetByID renvoie la commande d'identifiant id.
+//
+// # Paramètres
+//
+//   - ctx : contexte de la requête (annulation)
+//   - id  : identifiant de la commande
+//
+// # Retour
+//
+// La commande, ou ErrNotFound si elle n'existe pas.
+func (r *SQLiteOrderRepository) GetByID(ctx context.Context, id int64) (model.Order, error) {
+	var order model.Order
+	// En base, le statut et les dates sont du texte. paid_at peut valoir NULL (commande pas
+	// encore payée) : sql.NullString le représente, avec Valid = false quand la base contient NULL.
+	var statut, reservedAtTexte string
+	var paidAtTexte sql.NullString
+
+	err := r.db.QueryRowContext(ctx,
+		`SELECT id, drop_id, buyer_id, status, reserved_at, paid_at FROM orders WHERE id = ?`, id,
+	).Scan(&order.ID, &order.DropID, &order.BuyerID, &statut, &reservedAtTexte, &paidAtTexte)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Aucune ligne : cette commande n'existe pas.
+		return model.Order{}, ErrNotFound
+	}
+	if err != nil {
+		return model.Order{}, fmt.Errorf("lecture de la commande : %w", err)
+	}
+
+	// Conversion : le texte de la base devient un OrderStatus.
+	order.Status = model.OrderStatus(statut)
+
+	order.ReservedAt, err = time.Parse(time.RFC3339, reservedAtTexte)
+	if err != nil {
+		return model.Order{}, fmt.Errorf("date de réservation invalide : %w", err)
+	}
+
+	// Tant que la commande n'est pas payée, paid_at vaut NULL : PaidAt reste alors nil.
+	if paidAtTexte.Valid {
+		paidAt, err := time.Parse(time.RFC3339, paidAtTexte.String)
+		if err != nil {
+			return model.Order{}, fmt.Errorf("date de paiement invalide : %w", err)
+		}
+		order.PaidAt = &paidAt // le champ est un *time.Time : il attend l'ADRESSE de paidAt
+	}
+
+	return order, nil
+}
+
+// UpdateStatus passe la commande du statut « from » au statut « to », seulement si elle
+// est encore à « from ».
+//
+// Une seule requête conditionnelle, jamais « lire puis écrire » : entre les deux, une autre
+// goroutine (expiration, paiement, autre annulation) pourrait changer le statut, et on
+// écraserait son travail. Le « AND status = ? » laisse passer UN SEUL des appels concurrents.
+//
+// # Paramètres
+//
+//   - ctx  : contexte de la requête (annulation)
+//   - id   : identifiant de la commande
+//   - from : statut que la commande doit avoir pour être modifiée
+//   - to   : nouveau statut
+//
+// # Retour
+//
+// true si la commande a été modifiée, false si son statut avait déjà changé, ou une erreur.
+func (r *SQLiteOrderRepository) UpdateStatus(ctx context.Context, id int64, from, to model.OrderStatus) (bool, error) {
+	// Les ? sont remplis dans l'ordre : nouveau statut, identifiant, ancien statut.
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE orders SET status = ? WHERE id = ? AND status = ?`,
+		to, id, from,
+	)
+	if err != nil {
+		return false, fmt.Errorf("changement de statut : %w", err)
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("lecture du nombre de lignes modifiées : %w", err)
+	}
+
+	// 1 ligne modifiée : on a gagné. 0 : le statut avait déjà changé avant nous.
+	return n == 1, nil
 }

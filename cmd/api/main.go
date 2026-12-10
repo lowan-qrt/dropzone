@@ -71,6 +71,7 @@ func main() {
 	// (rôle acheteur), et seulement ensuite le handler.
 	requireAuth := handler.RequireAuth(cfg.JWTSecret)
 	mux.HandleFunc("POST /drops/{id}/orders", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Create)))
+	mux.HandleFunc("POST /orders/{id}/cancel", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Cancel)))
 
 	log.Println("Listening on http://localhost:" + cfg.Port)
 	// ListenAndServe bloque tant que le serveur tourne : il ne rend la main qu'en cas d'erreur.
