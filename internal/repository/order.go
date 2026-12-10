@@ -1,0 +1,197 @@
+// order.go (repository) : accès aux commandes en base (réservation sans survente).
+
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"dropzone/internal/model"
+)
+
+// ---------------------------------------------------------------------------
+// 0. LES ERREURS : les cas d'échec prévus de la réservation.
+//    Le service les reconnaît avec errors.Is et choisit le code HTTP (404 ou 409).
+// ---------------------------------------------------------------------------
+
+// Erreurs métier de la réservation, une par règle du sujet.
+var (
+	ErrDropNotFound   = errors.New("drop introuvable")                        // aucun drop avec cet identifiant
+	ErrNotOpenYet     = errors.New("drop pas encore ouvert")                  // règle 3 : avant l'heure d'ouverture
+	ErrDropClosed     = errors.New("vente terminée")                          // après l'heure de fermeture
+	ErrSoldOut        = errors.New("plus de paire disponible")                // règle 1 : jamais de survente
+	ErrAlreadyOrdered = errors.New("cet acheteur a déjà une commande active") // règle 2 : une paire par acheteur
+)
+
+// ---------------------------------------------------------------------------
+// 1. L'INTERFACE : le contrat (liste des opérations), sans aucun code.
+//    Le service dépend de cette interface, jamais de SQLite directement.
+// ---------------------------------------------------------------------------
+
+// OrderRepository décrit l'accès aux commandes en base.
+type OrderRepository interface {
+	// Reserve réserve une paire du drop pour l'acheteur, en une seule transaction :
+	// vérifier le drop, compter les commandes actives, puis insérer la commande.
+	//
+	// # Paramètres
+	//
+	//   - ctx     : contexte de la requête ; si le client se déconnecte, la requête SQL est annulée
+	//   - dropID  : identifiant du drop commandé
+	//   - buyerID : identifiant de l'acheteur (vient du jeton, jamais du corps de la requête)
+	//   - now     : l'heure de la réservation, passée en paramètre pour que les tests choisissent l'heure
+	//
+	// # Retour
+	//
+	// La commande créée (statut reserved), ou l'une des erreurs ErrDropNotFound,
+	// ErrNotOpenYet, ErrDropClosed, ErrSoldOut, ErrAlreadyOrdered.
+	Reserve(ctx context.Context, dropID, buyerID int64, now time.Time) (model.Order, error)
+}
+
+// ---------------------------------------------------------------------------
+// 2. LA STRUCTURE : l'implémentation SQLite du contrat.
+//    Elle ne contient que la connexion à la base.
+// ---------------------------------------------------------------------------
+
+// SQLiteOrderRepository implémente OrderRepository avec une base SQLite.
+type SQLiteOrderRepository struct {
+	db *sql.DB // connexion à la base, ouverte au démarrage
+}
+
+// Vérification à la compilation : la structure respecte bien l'interface.
+var _ OrderRepository = (*SQLiteOrderRepository)(nil)
+
+// ---------------------------------------------------------------------------
+// 3. LE CONSTRUCTEUR : la fonction qui crée la structure.
+//    Appelé une seule fois, au démarrage, dans main().
+// ---------------------------------------------------------------------------
+
+// NewSQLiteOrderRepository crée un repository branché sur la connexion donnée.
+//
+// # Paramètres
+//
+//   - db : connexion ouverte par database.Open (partagée, jamais fermée ici)
+func NewSQLiteOrderRepository(db *sql.DB) *SQLiteOrderRepository {
+	return &SQLiteOrderRepository{db: db}
+}
+
+// ---------------------------------------------------------------------------
+// 4. LES MÉTHODES : les opérations du contrat, avec le vrai SQL.
+//    Le récepteur (r *SQLiteOrderRepository) les attache à la structure.
+// ---------------------------------------------------------------------------
+
+// Reserve réserve une paire du drop pour l'acheteur, en une seule transaction.
+//
+// Pourquoi une transaction : vérifier le stock puis insérer la commande sont deux
+// opérations. Sans transaction, deux acheteurs pourraient voir « il reste 1 paire »
+// en même temps, puis insérer tous les deux : c'est la survente.
+//
+// # Paramètres
+//
+//   - ctx     : contexte de la requête ; si le client se déconnecte, la requête SQL est annulée
+//   - dropID  : identifiant du drop commandé
+//   - buyerID : identifiant de l'acheteur
+//   - now     : heure de la réservation (paramètre, pour que les tests choisissent l'heure)
+//
+// # Retour
+//
+// La commande créée (statut reserved), ou l'une des erreurs ErrDropNotFound,
+// ErrNotOpenYet, ErrDropClosed, ErrSoldOut, ErrAlreadyOrdered.
+func (r *SQLiteOrderRepository) Reserve(ctx context.Context, dropID, buyerID int64, now time.Time) (model.Order, error) {
+	// 4.1 Ouverture de la transaction : tout ce qui suit réussit en bloc, ou est annulé.
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.Order{}, fmt.Errorf("ouverture de la transaction : %w", err)
+	}
+	// Rollback annule tout si on sort avant le Commit (erreur, return anticipé).
+	// Après un Commit réussi, il est sans effet : on peut donc toujours le différer.
+	defer tx.Rollback()
+
+	// 4.2 Lecture du drop : son stock et ses heures d'ouverture et de fermeture.
+	// QueryRowContext sert aux requêtes qui renvoient UNE seule ligne ; Scan copie
+	// ensuite chaque colonne dans une variable (on donne leur adresse avec &).
+	// Le ? est remplacé par dropID : jamais de valeur collée dans le texte SQL.
+	var stock int
+	var opensAtText, closesAtText string // en base, les dates sont du texte (RFC3339)
+	err = tx.QueryRowContext(ctx,
+		`SELECT stock, opens_at, closes_at FROM drops WHERE id = ?`, dropID,
+	).Scan(&stock, &opensAtText, &closesAtText)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Aucune ligne trouvée : ce drop n'existe pas.
+		return model.Order{}, ErrDropNotFound
+	}
+	if err != nil {
+		return model.Order{}, fmt.Errorf("lecture du drop : %w", err)
+	}
+
+	// 4.3 Conversion du texte en vraies dates (time.Time) pour pouvoir les comparer.
+	// := est permis ici même si err existe déjà : opensAt et closesAt sont nouvelles.
+	opensAt, err := time.Parse(time.RFC3339, opensAtText)
+	if err != nil {
+		return model.Order{}, fmt.Errorf("date d'ouverture invalide : %w", err)
+	}
+	closesAt, err := time.Parse(time.RFC3339, closesAtText)
+	if err != nil {
+		return model.Order{}, fmt.Errorf("date de fermeture invalide : %w", err)
+	}
+
+	// 4.4 Règles d'heure (règle 3 du sujet). Before signifie « est avant ».
+	if now.Before(opensAt) {
+		return model.Order{}, ErrNotOpenYet
+	}
+	if !now.Before(closesAt) { // la vente est finie dès que now est égal ou postérieur à closesAt
+		return model.Order{}, ErrDropClosed
+	}
+
+	// 4.5 Comptage des commandes actives du drop : celles qui occupent une paire.
+	// Les commandes expired, cancelled et payment_failed ont rendu leur paire,
+	// donc elles ne comptent pas. La liste est la même que celle de l'index unique
+	// de database.go. Le stock restant n'est jamais stocké : il se calcule (stock - actives).
+	var active int
+	err = tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM orders WHERE drop_id = ? AND status IN ('reserved', 'payment_pending', 'paid')`, dropID,
+	).Scan(&active)
+	if err != nil {
+		return model.Order{}, fmt.Errorf("comptage des commandes actives : %w", err)
+	}
+
+	// Règle 1 du sujet : jamais de survente. S'il n'y a plus de place, on s'arrête là.
+	if active >= stock {
+		return model.Order{}, ErrSoldOut
+	}
+
+	// 4.6 Insertion de la commande avec le statut reserved.
+	// ExecContext sert aux requêtes qui ne renvoient pas de lignes (INSERT, UPDATE, DELETE).
+	// La date est écrite en UTC et en RFC3339 : en base ce sont des textes comparés lettre
+	// par lettre, donc mélanger les fuseaux fausserait les comparaisons (expiration, B6).
+	reservedAt := now.UTC()
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO orders (drop_id, buyer_id, status, reserved_at) VALUES (?, ?, ?, ?)`,
+		dropID, buyerID, model.StatusReserved, reservedAt.Format(time.RFC3339),
+	)
+	if err != nil {
+		// Règle 2 du sujet : l'index unique partiel de database.go refuse une 2e commande
+		// active du même acheteur sur ce drop. Le message d'erreur de SQLite contient « UNIQUE ».
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return model.Order{}, ErrAlreadyOrdered
+		}
+		return model.Order{}, fmt.Errorf("insertion de la commande : %w", err)
+	}
+
+	// 4.7 Identifiant attribué par la base à la ligne qu'on vient d'insérer (AUTOINCREMENT).
+	id, err := res.LastInsertId()
+	if err != nil {
+		return model.Order{}, fmt.Errorf("lecture de l'identifiant de la commande : %w", err)
+	}
+
+	// 4.8 Validation de la transaction : à partir d'ici, la réservation est définitive.
+	if err := tx.Commit(); err != nil {
+		return model.Order{}, fmt.Errorf("validation de la transaction : %w", err)
+	}
+
+	// 4.9 On renvoie la commande telle qu'elle vient d'être enregistrée (sans la relire en base).
+	return model.Order{ID: id, DropID: dropID, BuyerID: buyerID, Status: model.StatusReserved, ReservedAt: reservedAt, PaidAt: nil}, nil
+}
