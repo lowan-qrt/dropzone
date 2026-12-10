@@ -1,0 +1,30 @@
+meta {
+  name: Statistiques du drop (vendeur)
+  type: http
+  seq: 30
+}
+
+get {
+  url: {{baseUrl}}/drops/{{dropId}}/stats
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenVendeur}}
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("jamais de survente : restantes >= 0", function() {
+    expect(res.body.remaining).to.be.at.least(0);
+    expect(res.body.reserved + res.body.payment_pending + res.body.paid).to.be.at.most(res.body.stock);
+  });
+}
+
+docs {
+  Réservé au vendeur du drop. revenue est en centimes.
+}

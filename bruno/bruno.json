@@ -1,0 +1,9 @@
+{
+  "version": "1",
+  "name": "DropZone",
+  "type": "collection",
+  "ignore": [
+    "node_modules",
+    ".git"
+  ]
+}

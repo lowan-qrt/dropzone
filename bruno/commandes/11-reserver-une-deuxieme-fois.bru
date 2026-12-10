@@ -1,0 +1,23 @@
+meta {
+  name: Réserver une 2e fois (refusé : déjà une commande active)
+  type: http
+  seq: 11
+}
+
+post {
+  url: {{baseUrl}}/drops/{{dropId}}/orders
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenAcheteur}}
+}
+
+assert {
+  res.status: eq 409
+}
+
+docs {
+  Règle 2 : une seule commande active par acheteur et par drop.
+}

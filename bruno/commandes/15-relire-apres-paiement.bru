@@ -1,0 +1,33 @@
+meta {
+  name: Relire la commande après le paiement
+  type: http
+  seq: 15
+}
+
+get {
+  url: {{baseUrl}}/orders/{{orderId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenAcheteur}}
+}
+
+script:pre-request {
+  await bru.sleep(1000);
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("le worker a conclu : paid ou payment_failed", function() {
+    expect(["paid", "payment_failed"]).to.include(res.body.status);
+  });
+}
+
+docs {
+  Environ 10 % des paiements sont refusés au hasard (payment_failed, la paire retourne au stock). Si le statut est encore payment_pending, relancer la requête.
+}

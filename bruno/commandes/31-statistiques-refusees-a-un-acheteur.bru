@@ -1,0 +1,19 @@
+meta {
+  name: Statistiques refusées à un acheteur (403)
+  type: http
+  seq: 31
+}
+
+get {
+  url: {{baseUrl}}/drops/{{dropId}}/stats
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenAcheteur}}
+}
+
+assert {
+  res.status: eq 403
+}

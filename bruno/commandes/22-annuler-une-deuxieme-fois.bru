@@ -1,0 +1,19 @@
+meta {
+  name: Annuler une 2e fois (409)
+  type: http
+  seq: 22
+}
+
+post {
+  url: {{baseUrl}}/orders/{{orderId2}}/cancel
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenAcheteur2}}
+}
+
+assert {
+  res.status: eq 409
+}
