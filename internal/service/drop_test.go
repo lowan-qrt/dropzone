@@ -30,6 +30,13 @@ func (f *fakeDropRepo) GetByID(ctx context.Context, id int64) (model.Drop, error
 	return f.drop, f.err
 }
 
+// Create satisfait l'interface repository.DropRepository (ajoutée à l'étape 4).
+// Elle renvoie le drop reçu avec l'id 1, ou l'erreur configurée.
+func (f *fakeDropRepo) Create(ctx context.Context, d model.Drop) (model.Drop, error) {
+	d.ID = 1
+	return d, f.err
+}
+
 // fakeCompteur est un faux compteur de commandes actives : il renvoie ce qu'on lui a configuré
 // et compte ses appels (pour vérifier qu'on ne compte pas les commandes d'un drop inexistant).
 type fakeCompteur struct {

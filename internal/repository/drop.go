@@ -25,6 +25,9 @@ type DropRepository interface {
 	// GetByID renvoie le drop d'identifiant id.
 	// Renvoie ErrNotFound si aucun drop ne porte cet id.
 	GetByID(ctx context.Context, id int64) (model.Drop, error)
+	// Create enregistre un nouveau drop et le renvoie avec son identifiant.
+	// La validation des données est faite avant, par le service.
+	Create(ctx context.Context, d model.Drop) (model.Drop, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -158,6 +161,47 @@ WHERE id = ?`, id,
 	if d.ClosesAt, err = time.Parse(time.RFC3339, closesAt); err != nil {
 		return model.Drop{}, fmt.Errorf("date de fermeture invalide : %w", err)
 	}
+	return d, nil
 
+}
+
+// Create enregistre un nouveau drop et le renvoie avec l'identifiant attribué par la base.
+//
+// # Paramètres
+//
+//   - ctx : contexte de la requête ; si le client se déconnecte, la requête SQL est annulée
+//   - d   : le drop à créer (son ID est ignoré, c'est la base qui l'attribue)
+//
+// # Retour
+//
+// Le drop créé (avec son ID, dates en UTC), ou une erreur si l'insertion échoue
+// (par exemple un seller_id inexistant, refusé par la clé étrangère).
+func (r *SQLiteDropRepository) Create(ctx context.Context, d model.Drop) (model.Drop, error) {
+	// Dates en UTC et au format RFC3339 : même format que celui lu par List et GetByID,
+	// et que celui utilisé par la partie commandes.
+	opensAt := d.OpensAt.UTC().Format(time.RFC3339)
+	closesAt := d.ClosesAt.UTC().Format(time.RFC3339)
+
+	// ExecContext sert aux requêtes qui écrivent. Les ? protègent contre l'injection SQL.
+	res, err := r.db.ExecContext(ctx, `
+INSERT INTO drops (product, description, price, stock, opens_at, closes_at, seller_id)
+VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		d.Product, d.Description, d.Price, d.Stock, opensAt, closesAt, d.SellerID,
+	)
+	if err != nil {
+		return model.Drop{}, fmt.Errorf("création du drop : %w", err)
+	}
+
+	// LastInsertId : l'identifiant que SQLite vient d'attribuer à la ligne.
+	id, err := res.LastInsertId()
+	if err != nil {
+		return model.Drop{}, fmt.Errorf("identifiant du drop créé : %w", err)
+	}
+
+	// On renvoie le drop tel qu'il est stocké : RFC3339 ne garde pas les fractions
+	// de seconde, donc on les retire aussi ici pour que la réponse corresponde à la base.
+	d.ID = id
+	d.OpensAt = d.OpensAt.UTC().Truncate(time.Second)
+	d.ClosesAt = d.ClosesAt.UTC().Truncate(time.Second)
 	return d, nil
 }

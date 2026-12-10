@@ -8,8 +8,10 @@ import (
 	"errors" // ajouté : pour errors.Is dans TestDropGetByID_Inconnu
 	"path/filepath"
 	"testing"
+	"time" // ajouté : dates des drops créés dans les tests de Create
 
 	"dropzone/internal/database"
+	"dropzone/internal/model"
 )
 
 // newTestDB ouvre une base SQLite temporaire, avec le vrai schéma.
@@ -126,5 +128,62 @@ func TestDropGetByID_Inconnu(t *testing.T) {
 	_, err := repo.GetByID(context.Background(), 9999) // aucun drop dans une base vide
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("attendu ErrNotFound, obtenu %v", err)
+	}
+}
+
+// TestDropCreate_RelectureParGetByID vérifie qu'un drop créé reçoit un id
+// et qu'on le relit à l'identique.
+func TestDropCreate_RelectureParGetByID(t *testing.T) {
+	db := newTestDB(t)
+	repo := NewSQLiteDropRepository(db)
+
+	// Le vendeur doit exister : seller_id est une clé étrangère.
+	if _, err := db.Exec(`INSERT INTO users (email, password_hash, role) VALUES ('vendeur@test.fr', 'hash', 'seller')`); err != nil {
+		t.Fatalf("préparation du vendeur : %v", err)
+	}
+
+	ouverture := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	cree, err := repo.Create(context.Background(), model.Drop{
+		Product:     "Sneaker",
+		Description: "Édition limitée",
+		Price:       15000,
+		Stock:       20,
+		OpensAt:     ouverture,
+		ClosesAt:    ouverture.Add(24 * time.Hour),
+		SellerID:    1,
+	})
+	if err != nil {
+		t.Fatalf("Create a renvoyé une erreur : %v", err)
+	}
+	if cree.ID <= 0 {
+		t.Fatalf("un id positif était attendu, obtenu %d", cree.ID)
+	}
+
+	// Relecture depuis la base : les champs doivent être ceux enregistrés.
+	lu, err := repo.GetByID(context.Background(), cree.ID)
+	if err != nil {
+		t.Fatalf("GetByID après Create : %v", err)
+	}
+	if lu.Product != "Sneaker" || lu.Description != "Édition limitée" || lu.Price != 15000 || lu.Stock != 20 || lu.SellerID != 1 {
+		t.Errorf("drop relu incorrect : %+v", lu)
+	}
+	// Equal compare l'instant, quel que soit le fuseau.
+	if !lu.OpensAt.Equal(ouverture) || !lu.ClosesAt.Equal(ouverture.Add(24*time.Hour)) {
+		t.Errorf("dates relues incorrectes : %v / %v", lu.OpensAt, lu.ClosesAt)
+	}
+}
+
+// TestDropCreate_VendeurInconnu vérifie que la clé étrangère refuse un seller_id inexistant.
+func TestDropCreate_VendeurInconnu(t *testing.T) {
+	repo := NewSQLiteDropRepository(newTestDB(t))
+
+	ouverture := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	_, err := repo.Create(context.Background(), model.Drop{
+		Product: "Sneaker", Price: 15000, Stock: 20,
+		OpensAt: ouverture, ClosesAt: ouverture.Add(time.Hour),
+		SellerID: 999, // aucun utilisateur n'a cet id
+	})
+	if err == nil {
+		t.Fatal("une erreur était attendue pour un vendeur inexistant")
 	}
 }
