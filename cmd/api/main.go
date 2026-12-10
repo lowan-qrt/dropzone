@@ -13,6 +13,9 @@ import (
 	"dropzone/internal/worker"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 )
 
@@ -50,16 +53,29 @@ func main() {
 	// Pool de workers de paiement : cfg.PaymentWorkers goroutines lisent la file des paiements.
 	// context.Background() volontairement : Start ne reçoit JAMAIS le contexte annulé par Ctrl+C,
 	// pour que les paiements en cours puissent écrire leur résultat pendant l'arrêt propre.
-	// Provisoire : l'étape B7 appellera paymentPool.Stop() à l'arrêt du serveur.
+	// C'est paymentPool.Stop(), appelé plus bas à l'arrêt du serveur, qui les termine.
 	paymentPool := worker.NewPaymentPool(cfg.PaymentWorkers, orderRepo)
 	paymentPool.Start(context.Background())
 
 	orderService := service.NewOrderService(orderRepo, paymentPool)
 	orderHandler := handler.NewOrderHandler(orderService)
 
+	// --- Arrêt propre (B7) : le contexte annulé par Ctrl+C ---
+	// signal.NotifyContext renvoie un contexte qui est ANNULÉ quand le programme reçoit un
+	// signal : Ctrl+C (os.Interrupt) ou SIGTERM (la demande d'arrêt envoyée par « kill » ou par
+	// un orchestrateur). stop() arrête l'écoute des signaux ; defer garantit qu'il est appelé.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	// Goroutine de fond : expire les réservations non payées (délai : RESERVATION_TTL).
+	// Elle s'arrête quand ctx est annulé. expirerFini est fermé à sa sortie : main pourra
+	// l'attendre avant de quitter (lire dans un channel fermé ne bloque pas).
 	expirer := worker.NewExpirer(orderRepo, cfg.ReservationTTL, time.Second)
-	go expirer.Run(context.Background())
+	expirerFini := make(chan struct{})
+	go func() {
+		defer close(expirerFini)
+		expirer.Run(ctx)
+	}()
 
 	// Routeur : associe « MÉTHODE /chemin » à la fonction qui traite la requête.
 	// {id} est un segment variable, lisible plus tard avec r.PathValue("id").
@@ -82,9 +98,59 @@ func main() {
 	mux.HandleFunc("POST /orders/{id}/cancel", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Cancel)))
 	mux.HandleFunc("POST /orders/{id}/pay", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Pay)))
 
-	log.Println("Listening on http://localhost:" + cfg.Port)
-	// ListenAndServe bloque tant que le serveur tourne : il ne rend la main qu'en cas d'erreur.
-	// log.Fatal affiche cette erreur puis arrête le programme.
-	// "127.0.0.1" : n'accepte que les connexions de cette machine.
-	log.Fatal(http.ListenAndServe("127.0.0.1:"+cfg.Port, mux))
+	// --- Démarrage du serveur et arrêt propre ---
+	srv := &http.Server{
+		Addr:    "127.0.0.1:" + cfg.Port, // "127.0.0.1" : n'accepte que les connexions de cette machine
+		Handler: mux,
+	}
+
+	// ListenAndServe BLOQUE : on le lance dans une goroutine pour que main puisse, de son côté,
+	// attendre le signal d'arrêt. Son erreur passe par un channel de taille 1 : la goroutine
+	// peut y écrire sans attendre, même si main n'écoute plus.
+	erreurServeur := make(chan error, 1)
+	go func() {
+		log.Println("Listening on http://localhost:" + cfg.Port)
+		erreurServeur <- srv.ListenAndServe()
+	}()
+
+	// main attend le PREMIER des deux événements : Ctrl+C, ou une erreur du serveur
+	// (port déjà pris, par exemple). echec reste nil dans le premier cas.
+	var echec error
+	select {
+	case <-ctx.Done(): // le contexte est annulé : Ctrl+C ou SIGTERM
+		log.Println("arrêt demandé : le serveur n'accepte plus de requêtes, les paiements en cours se terminent")
+	case echec = <-erreurServeur:
+		log.Printf("le serveur s'est arrêté de lui-même : %v", echec)
+	}
+	// Dans les deux cas : on annule ctx pour que l'expirer s'arrête aussi. Comme stop() rend
+	// aux signaux leur comportement habituel, un 2e Ctrl+C coupe tout de suite si l'arrêt traîne.
+	stop()
+
+	// L'ORDRE COMPTE (guide, B7) :
+	//  1. Le serveur d'abord : plus aucune nouvelle requête, et celles en cours se terminent
+	//     (elles peuvent encore mettre un paiement dans la file). Sans délai maximum, une requête
+	//     bloquée empêcherait de s'arrêter : on en donne 10 secondes.
+	arretCtx, annuler := context.WithTimeout(context.Background(), 10*time.Second)
+	defer annuler()
+	if err := srv.Shutdown(arretCtx); err != nil {
+		log.Printf("arrêt du serveur : %v", err)
+	}
+
+	//  2. Ensuite les workers : plus personne n'ajoute de paiement, ils terminent ceux en file.
+	//     Stop() ne rend la main que quand c'est fini. Dans l'ordre inverse, les requêtes encore
+	//     en cours verraient leur paiement refusé (503).
+	paymentPool.Stop()
+
+	//  3. Puis l'expirer, qui s'arrête de lui-même car ctx est annulé : on attend sa sortie.
+	<-expirerFini
+
+	//  4. La base se ferme en tout dernier : le defer db.Close() du début de main s'exécute
+	//     à la sortie de main, donc après tout ce qui précède.
+	log.Println("arrêt terminé")
+
+	if echec != nil {
+		// os.Exit n'exécute AUCUN defer : on ferme la base nous-mêmes avant de quitter.
+		db.Close()
+		os.Exit(1) // code de sortie 1 : le programme a échoué (ex. port déjà utilisé)
+	}
 }
