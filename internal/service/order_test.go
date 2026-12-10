@@ -30,6 +30,9 @@ type fakeOrderRepo struct {
 	majDe      model.OrderStatus // dernier statut de départ reçu par UpdateStatus
 	majVers    model.OrderStatus // dernier nouveau statut reçu par UpdateStatus
 	majAppels  int               // nombre d'appels à UpdateStatus
+
+	stats    model.DropStats // ce que StatsByDrop doit renvoyer
+	statsErr error           // l'erreur que StatsByDrop doit renvoyer
 }
 
 // Reserve satisfait l'interface repository.OrderRepository.
@@ -41,6 +44,11 @@ func (f *fakeOrderRepo) Reserve(ctx context.Context, dropID, buyerID int64, now 
 // CountActive satisfait l'interface repository.OrderRepository (inutilisée par ces tests).
 func (f *fakeOrderRepo) CountActive(ctx context.Context, dropID int64) (int, error) {
 	return 0, nil
+}
+
+// StatsByDrop satisfait l'interface repository.OrderRepository.
+func (f *fakeOrderRepo) StatsByDrop(ctx context.Context, dropID int64) (model.DropStats, error) {
+	return f.stats, f.statsErr
 }
 
 // GetByID satisfait l'interface repository.OrderRepository.
@@ -130,6 +138,11 @@ func (f *fakeRepoLent) Reserve(ctx context.Context, dropID, buyerID int64, now t
 // CountActive satisfait l'interface repository.OrderRepository (inutilisée par ce test).
 func (f *fakeRepoLent) CountActive(ctx context.Context, dropID int64) (int, error) {
 	return 0, nil
+}
+
+// StatsByDrop satisfait l'interface repository.OrderRepository (inutilisée par ce test).
+func (f *fakeRepoLent) StatsByDrop(ctx context.Context, dropID int64) (model.DropStats, error) {
+	return model.DropStats{}, nil
 }
 
 // GetByID satisfait l'interface repository.OrderRepository (inutilisée par ce test).
@@ -282,6 +295,46 @@ func TestOrderService_Pay(t *testing.T) {
 			if errors.Is(c.attendu, ErrPaymentBusy) &&
 				(c.repo.majDe != model.StatusPaymentPending || c.repo.majVers != model.StatusReserved) {
 				t.Errorf("la commande devait repasser à reserved, dernier appel : %q -> %q", c.repo.majDe, c.repo.majVers)
+			}
+		})
+	}
+}
+
+// TestOrderService_Stats vérifie les règles de GET /drops/{id}/stats : le drop existe (404),
+// seul son vendeur reçoit les chiffres (403), les erreurs techniques sont transmises.
+func TestOrderService_Stats(t *testing.T) {
+	erreurBase := errors.New("base indisponible")
+	// Un drop du vendeur 9, avec quelques ventes.
+	stats := model.DropStats{SellerID: 9, Stock: 10, Reserved: 1, PaymentPending: 1, Paid: 2, Remaining: 6, Revenue: 20000}
+
+	cas := []struct {
+		nom     string
+		repo    *fakeOrderRepo
+		vendeur int64 // le vendeur qui demande les statistiques
+		attendu error // l'erreur attendue (nil = succès)
+		rendues bool  // les chiffres doivent-ils être renvoyés ?
+	}{
+		{"son propre drop", &fakeOrderRepo{stats: stats}, 9, nil, true},
+		{"drop d'un autre vendeur", &fakeOrderRepo{stats: stats}, 4, ErrNotDropSeller, false},
+		{"drop inexistant", &fakeOrderRepo{statsErr: repository.ErrDropNotFound}, 9, repository.ErrDropNotFound, false},
+		{"erreur technique", &fakeOrderRepo{statsErr: erreurBase}, 9, erreurBase, false},
+	}
+
+	for _, c := range cas {
+		t.Run(c.nom, func(t *testing.T) {
+			service := NewOrderService(c.repo, nil)
+
+			resultat, err := service.Stats(context.Background(), 1, c.vendeur)
+
+			if !errors.Is(err, c.attendu) {
+				t.Fatalf("erreur attendue %v, obtenue %v", c.attendu, err)
+			}
+			if c.rendues && resultat != stats {
+				t.Errorf("statistiques %+v attendues, %+v obtenues", stats, resultat)
+			}
+			// Un refus ne doit jamais laisser filtrer un chiffre.
+			if !c.rendues && resultat != (model.DropStats{}) {
+				t.Errorf("aucune statistique ne devait être renvoyée, obtenu %+v", resultat)
 			}
 		})
 	}

@@ -23,6 +23,8 @@ type OrderService interface {
 	Cancel(ctx context.Context, orderID, buyerID int64) (model.Order, error)
 	// Pay lance le paiement de la commande (traité plus tard par un worker).
 	Pay(ctx context.Context, orderID, buyerID int64) (model.Order, error)
+	// Stats renvoie les statistiques d'un drop, à condition que sellerID en soit le vendeur.
+	Stats(ctx context.Context, dropID, sellerID int64) (model.DropStats, error)
 }
 
 // OrderHandler traduit les requêtes HTTP sur les commandes en appels au service.
@@ -201,6 +203,57 @@ func (h *OrderHandler) Pay(w http.ResponseWriter, r *http.Request) {
 
 	// 4. Succès : 202 Accepted avec la commande (statut payment_pending).
 	writeJSON(w, http.StatusAccepted, order)
+}
+
+// DropStats répond à GET /drops/{id}/stats : les chiffres d'un drop, pour son vendeur seulement.
+//
+// Route réservée aux vendeurs (RequireAuth et RequireRole dans main.go). Le service vérifie
+// ensuite que le drop est bien celui du vendeur du jeton : un vendeur ne voit pas les ventes d'un autre.
+//
+// # Paramètres (imposés par net/http pour tout handler)
+//
+//   - w : la réponse HTTP à remplir
+//   - r : la requête reçue (l'{id} du drop est dans l'URL)
+//
+// # Réponses
+//
+//   - 200 : stock, reserved, payment_pending, paid, remaining, revenue (en centimes)
+//   - 401 : aucun utilisateur dans le contexte (route non protégée par RequireAuth)
+//   - 403 : le drop appartient à un autre vendeur
+//   - 404 : identifiant illisible (pas un nombre, ou ≤ 0) ou drop inexistant
+//   - 500 : le service a échoué
+func (h *OrderHandler) DropStats(w http.ResponseWriter, r *http.Request) {
+	// 1. Identité du vendeur, rangée dans le contexte par RequireAuth.
+	userID, _, ok := UserFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentification requise")
+		return
+	}
+
+	// 2. Identifiant du drop, lu dans l'URL (illisible : 404, comme pour GET /drops/{id}).
+	dropID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || dropID <= 0 {
+		writeError(w, http.StatusNotFound, "drop introuvable")
+		return
+	}
+
+	// 3. Appel du service, puis traduction de ses erreurs en codes HTTP.
+	stats, err := h.service.Stats(r.Context(), dropID, userID)
+	switch {
+	case errors.Is(err, repository.ErrDropNotFound):
+		writeError(w, http.StatusNotFound, fmt.Sprintf("drop %d : introuvable", dropID))
+		return
+	case errors.Is(err, service.ErrNotDropSeller):
+		writeError(w, http.StatusForbidden, fmt.Sprintf("drop %d : il n'est pas à vous", dropID))
+		return
+	case err != nil:
+		// Message générique : le détail technique reste côté serveur.
+		writeError(w, http.StatusInternalServerError, "erreur interne du serveur")
+		return
+	}
+
+	// 4. Succès : 200 avec les statistiques.
+	writeJSON(w, http.StatusOK, stats)
 }
 
 // writeOrderActionError traduit une erreur d'action sur une commande existante (annuler,

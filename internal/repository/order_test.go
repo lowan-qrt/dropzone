@@ -290,3 +290,92 @@ func TestMarkPaid(t *testing.T) {
 		t.Error("une commande déjà payée ne doit pas être payée une 2e fois")
 	}
 }
+
+// ajouterCommande insère directement une commande avec le statut voulu (sans passer par Reserve),
+// pour préparer des cas précis.
+func ajouterCommande(t *testing.T, db *sql.DB, acheteurID int64, statut string) {
+	t.Helper()
+
+	_, err := db.Exec(
+		`INSERT INTO orders (drop_id, buyer_id, status, reserved_at) VALUES (1, ?, ?, ?)`,
+		acheteurID, statut, pendantLaVente.Format(time.RFC3339),
+	)
+	if err != nil {
+		t.Fatalf("préparation d'une commande %q : %v", statut, err)
+	}
+}
+
+// TestStatsByDrop vérifie les comptes par statut, les paires restantes et le chiffre d'affaires.
+func TestStatsByDrop(t *testing.T) {
+	db := newTestDB(t)
+	seedDrop(t, db, 10) // vendeur 1, acheteurs 2 à 4, stock 10, prix 10000 centimes
+	if _, err := db.Exec(`INSERT INTO users (email, password_hash, role) VALUES ('acheteur4@test.fr', 'hash', 'buyer')`); err != nil {
+		t.Fatalf("préparation de l'acheteur 5 : %v", err)
+	}
+	repo := NewSQLiteOrderRepository(db)
+	ctx := context.Background()
+
+	// Un drop sans aucune commande : tout est à zéro, toutes les paires restent disponibles.
+	vide, err := repo.StatsByDrop(ctx, 1)
+	if err != nil {
+		t.Fatalf("StatsByDrop (drop sans commande) : %v", err)
+	}
+	if vide.SellerID != 1 || vide.Stock != 10 || vide.Remaining != 10 || vide.Revenue != 0 ||
+		vide.Reserved != 0 || vide.PaymentPending != 0 || vide.Paid != 0 {
+		t.Errorf("statistiques d'un drop vide inattendues : %+v", vide)
+	}
+
+	// 1 réservée, 1 en paiement, 2 payées : 4 paires occupées.
+	ajouterCommande(t, db, 2, "reserved")
+	ajouterCommande(t, db, 3, "payment_pending")
+	ajouterCommande(t, db, 4, "paid")
+	ajouterCommande(t, db, 5, "paid")
+	// Ces commandes ont rendu leur paire : elles ne comptent pas (l'acheteur 2 en a même
+	// plusieurs, ce que l'index unique autorise puisqu'elles ne sont plus actives).
+	ajouterCommande(t, db, 2, "cancelled")
+	ajouterCommande(t, db, 2, "expired")
+	ajouterCommande(t, db, 3, "payment_failed")
+
+	stats, err := repo.StatsByDrop(ctx, 1)
+	if err != nil {
+		t.Fatalf("StatsByDrop : %v", err)
+	}
+	attendu := model.DropStats{
+		SellerID: 1, Stock: 10, Reserved: 1, PaymentPending: 1, Paid: 2,
+		Remaining: 6,     // 10 - 1 - 1 - 2
+		Revenue:   20000, // 2 paires payées x 10000 centimes
+	}
+	if stats != attendu {
+		t.Errorf("statistiques attendues %+v, obtenues %+v", attendu, stats)
+	}
+
+	// Cohérence avec CountActive : mêmes statuts, donc 4 commandes actives.
+	if actives, err := repo.CountActive(ctx, 1); err != nil || actives != 4 {
+		t.Errorf("CountActive : 4 attendu, %d obtenu (erreur : %v)", actives, err)
+	}
+
+	// Un drop inexistant donne ErrDropNotFound (le handler répond 404).
+	if _, err := repo.StatsByDrop(ctx, 999); !errors.Is(err, ErrDropNotFound) {
+		t.Errorf("ErrDropNotFound attendue, obtenu : %v", err)
+	}
+}
+
+// TestStatsByDrop_SurventeVisible vérifie que « restantes » n'est jamais ramené à zéro :
+// si deux commandes payées existaient pour une seule paire, le nombre serait négatif, et c'est
+// ce que le simulateur cmd/rush surveillera pour détecter une survente.
+func TestStatsByDrop_SurventeVisible(t *testing.T) {
+	db := newTestDB(t)
+	seedDrop(t, db, 1) // une seule paire
+	repo := NewSQLiteOrderRepository(db)
+
+	ajouterCommande(t, db, 2, "paid")
+	ajouterCommande(t, db, 3, "paid") // survente simulée directement en base
+
+	stats, err := repo.StatsByDrop(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("StatsByDrop : %v", err)
+	}
+	if stats.Remaining != -1 {
+		t.Errorf("-1 paire restante attendue (survente d'une paire), %d obtenue", stats.Remaining)
+	}
+}

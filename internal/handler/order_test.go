@@ -24,6 +24,8 @@ type fakeOrderService struct {
 	dropID  int64       // dernier drop reçu
 	buyerID int64       // dernier acheteur reçu
 	orderID int64       // dernière commande reçue (Cancel)
+
+	stats model.DropStats // ce que Stats doit renvoyer
 }
 
 // Reserve satisfait l'interface OrderService du handler.
@@ -31,6 +33,13 @@ func (f *fakeOrderService) Reserve(ctx context.Context, dropID, buyerID int64) (
 	f.appels++
 	f.dropID, f.buyerID = dropID, buyerID
 	return f.order, f.err
+}
+
+// Stats satisfait l'interface OrderService du handler.
+func (f *fakeOrderService) Stats(ctx context.Context, dropID, sellerID int64) (model.DropStats, error) {
+	f.appels++
+	f.dropID, f.buyerID = dropID, sellerID // buyerID retient ici le vendeur reçu
+	return f.stats, f.err
 }
 
 // Pay satisfait l'interface OrderService du handler.
@@ -342,6 +351,106 @@ func TestOrderHandler_Pay_SansUtilisateurEtIdIllisible(t *testing.T) {
 	}
 	for _, id := range []string{"abc", "0", "-3"} {
 		if rec := appelerPay(h, id, true); rec.Code != http.StatusNotFound {
+			t.Errorf("id %q : code %d attendu, %d obtenu", id, http.StatusNotFound, rec.Code)
+		}
+	}
+	if service.appels != 0 {
+		t.Error("le service ne doit jamais être appelé dans ces cas")
+	}
+}
+
+// appelerStats simule GET /drops/{id}/stats et renvoie la réponse enregistrée.
+//
+// # Paramètres
+//
+//   - h         : le handler à tester
+//   - idDansURL : valeur de {id} dans l'URL
+//   - connecte  : true = le vendeur 7 est dans le contexte, comme après RequireAuth
+func appelerStats(h *OrderHandler, idDansURL string, connecte bool) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/drops/"+idDansURL+"/stats", nil)
+	req.SetPathValue("id", idDansURL)
+	if connecte {
+		req = req.WithContext(ContextWithUser(req.Context(), 7, model.RoleSeller))
+	}
+	rec := httptest.NewRecorder()
+	h.DropStats(rec, req)
+	return rec
+}
+
+// TestOrderHandler_DropStats_Succes vérifie le 200, les six champs du sujet en JSON
+// (et rien d'autre : le vendeur interne ne doit pas fuiter), et les identifiants transmis.
+func TestOrderHandler_DropStats_Succes(t *testing.T) {
+	service := &fakeOrderService{stats: model.DropStats{
+		SellerID: 7, Stock: 10, Reserved: 1, PaymentPending: 1, Paid: 2, Remaining: 6, Revenue: 20000,
+	}}
+	h := NewOrderHandler(service)
+
+	rec := appelerStats(h, "3", true)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code %d attendu, %d obtenu", http.StatusOK, rec.Code)
+	}
+	var corps map[string]int
+	if err := json.NewDecoder(rec.Body).Decode(&corps); err != nil {
+		t.Fatalf("JSON invalide : %v", err)
+	}
+	attendu := map[string]int{"stock": 10, "reserved": 1, "payment_pending": 1, "paid": 2, "remaining": 6, "revenue": 20000}
+	if len(corps) != len(attendu) {
+		t.Errorf("%d champs attendus, %d obtenus : %v", len(attendu), len(corps), corps)
+	}
+	for cle, valeur := range attendu {
+		if corps[cle] != valeur {
+			t.Errorf("champ %q : %d attendu, %d obtenu", cle, valeur, corps[cle])
+		}
+	}
+	if service.dropID != 3 || service.buyerID != 7 {
+		t.Errorf("service appelé avec drop %d / vendeur %d, attendu 3 / 7", service.dropID, service.buyerID)
+	}
+}
+
+// TestOrderHandler_DropStats_Erreurs vérifie le code HTTP de chaque erreur.
+func TestOrderHandler_DropStats_Erreurs(t *testing.T) {
+	cas := []struct {
+		nom     string
+		err     error
+		attendu int
+	}{
+		{"drop inexistant", repository.ErrDropNotFound, http.StatusNotFound},
+		{"drop d'un autre vendeur", service.ErrNotDropSeller, http.StatusForbidden},
+		{"erreur technique", errors.New("table drops introuvable"), http.StatusInternalServerError},
+	}
+
+	for _, c := range cas {
+		t.Run(c.nom, func(t *testing.T) {
+			h := NewOrderHandler(&fakeOrderService{err: c.err})
+
+			rec := appelerStats(h, "3", true)
+
+			if rec.Code != c.attendu {
+				t.Fatalf("code %d attendu, %d obtenu", c.attendu, rec.Code)
+			}
+			var apiErr APIError
+			if err := json.NewDecoder(rec.Body).Decode(&apiErr); err != nil {
+				t.Fatalf("JSON invalide : %v", err)
+			}
+			if apiErr.Message == "table drops introuvable" {
+				t.Error("le message interne ne doit pas être renvoyé au client")
+			}
+		})
+	}
+}
+
+// TestOrderHandler_DropStats_SansUtilisateurEtIdIllisible vérifie le 401 sans identité et le 404
+// pour un {id} illisible (texte, zéro, négatif), sans jamais appeler le service.
+func TestOrderHandler_DropStats_SansUtilisateurEtIdIllisible(t *testing.T) {
+	service := &fakeOrderService{}
+	h := NewOrderHandler(service)
+
+	if rec := appelerStats(h, "3", false); rec.Code != http.StatusUnauthorized {
+		t.Errorf("sans utilisateur : code %d attendu, %d obtenu", http.StatusUnauthorized, rec.Code)
+	}
+	for _, id := range []string{"abc", "0", "-3"} {
+		if rec := appelerStats(h, id, true); rec.Code != http.StatusNotFound {
 			t.Errorf("id %q : code %d attendu, %d obtenu", id, http.StatusNotFound, rec.Code)
 		}
 	}
