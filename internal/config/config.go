@@ -59,6 +59,10 @@ func Load() (Config, error) {
 		if err != nil {
 			return Config{}, fmt.Errorf("PAYMENT_WORKERS invalide : %w", err)
 		}
+		// Zéro worker : la file se remplirait et aucun paiement ne serait jamais traité.
+		if number < 1 {
+			return Config{}, fmt.Errorf("PAYMENT_WORKERS doit valoir au moins 1, reçu %d", number)
+		}
 		workers = number
 	}
 

@@ -21,6 +21,8 @@ type OrderService interface {
 	Reserve(ctx context.Context, dropID, buyerID int64) (model.Order, error)
 	// Cancel annule la commande de l'acheteur, tant qu'elle est encore « reserved ».
 	Cancel(ctx context.Context, orderID, buyerID int64) (model.Order, error)
+	// Pay lance le paiement de la commande (traité plus tard par un worker).
+	Pay(ctx context.Context, orderID, buyerID int64) (model.Order, error)
 }
 
 // OrderHandler traduit les requêtes HTTP sur les commandes en appels au service.
@@ -155,8 +157,54 @@ func (h *OrderHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, order)
 }
 
+// Pay répond à POST /orders/{id}/pay : l'acheteur lance le paiement de sa commande « reserved ».
+//
+// La réponse est 202 Accepted (« j'ai pris ta demande, ce n'est pas fini ») : le paiement
+// lui-même est simulé plus tard par un worker, qui passera la commande à paid ou payment_failed.
+// Pour connaître le résultat, l'acheteur relit sa commande (GET /orders/{id}, étape B3b).
+//
+// # Paramètres (imposés par net/http pour tout handler)
+//
+//   - w : la réponse HTTP à remplir
+//   - r : la requête reçue (l'{id} de la commande est dans l'URL)
+//
+// # Réponses
+//
+//   - 202 : demande acceptée ; la commande est au statut payment_pending
+//   - 401 : aucun utilisateur dans le contexte (route non protégée par RequireAuth)
+//   - 403 : la commande appartient à un autre acheteur
+//   - 404 : identifiant illisible (pas un nombre, ou ≤ 0) ou commande inexistante
+//   - 409 : la commande n'est plus « reserved » (déjà en paiement, payée, expirée ou annulée)
+//   - 500 : le service a échoué
+//   - 503 : la file de paiement est saturée ; la commande reste « reserved », on peut réessayer
+func (h *OrderHandler) Pay(w http.ResponseWriter, r *http.Request) {
+	// 1. Identité de l'acheteur, rangée dans le contexte par RequireAuth.
+	userID, _, ok := UserFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentification requise")
+		return
+	}
+
+	// 2. Identifiant de la commande, lu dans l'URL (illisible : 404, comme pour les drops).
+	orderID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || orderID <= 0 {
+		writeError(w, http.StatusNotFound, "commande introuvable")
+		return
+	}
+
+	// 3. Appel du service.
+	order, err := h.service.Pay(r.Context(), orderID, userID)
+	if err != nil {
+		writeOrderActionError(w, orderID, err)
+		return
+	}
+
+	// 4. Succès : 202 Accepted avec la commande (statut payment_pending).
+	writeJSON(w, http.StatusAccepted, order)
+}
+
 // writeOrderActionError traduit une erreur d'action sur une commande existante (annuler,
-// et bientôt payer) en réponse HTTP. errors.Is retrouve l'erreur même si elle est enveloppée.
+// payer) en réponse HTTP. errors.Is retrouve l'erreur même si elle est enveloppée.
 //
 // # Paramètres
 //
@@ -171,6 +219,8 @@ func writeOrderActionError(w http.ResponseWriter, orderID int64, err error) {
 		writeError(w, http.StatusForbidden, fmt.Sprintf("commande %d : elle n'est pas à vous", orderID))
 	case errors.Is(err, service.ErrOrderStatusConflict): // la commande n'est plus dans un statut qui permet l'action
 		writeError(w, http.StatusConflict, fmt.Sprintf("commande %d : statut incompatible", orderID))
+	case errors.Is(err, service.ErrPaymentBusy): // la file de paiement est pleine : l'acheteur peut réessayer
+		writeError(w, http.StatusServiceUnavailable, "service de paiement saturé, réessayez dans un instant")
 	default:
 		// Message générique : le détail technique reste côté serveur.
 		writeError(w, http.StatusInternalServerError, "erreur interne du serveur")

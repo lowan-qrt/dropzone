@@ -247,3 +247,46 @@ func TestUpdateStatus(t *testing.T) {
 		t.Errorf("0 commande active attendue, %d obtenue (erreur : %v)", n, err)
 	}
 }
+
+// TestMarkPaid vérifie que le paiement n'est enregistré (statut et date) que depuis
+// payment_pending, et jamais depuis un autre statut.
+func TestMarkPaid(t *testing.T) {
+	db := newTestDB(t)
+	seedDrop(t, db, 5)
+	repo := NewSQLiteOrderRepository(db)
+	ctx := context.Background()
+	paiement := pendantLaVente.Add(time.Minute)
+
+	order, err := repo.Reserve(ctx, 1, 2, pendantLaVente)
+	if err != nil {
+		t.Fatalf("réservation : %v", err)
+	}
+
+	// Depuis « reserved » : refusé, la commande n'est pas passée par payment_pending.
+	if modifiee, err := repo.MarkPaid(ctx, order.ID, paiement); err != nil || modifiee {
+		t.Fatalf("aucun paiement attendu depuis reserved, obtenu %v (erreur : %v)", modifiee, err)
+	}
+
+	// Depuis payment_pending : la commande passe à paid, avec sa date.
+	if _, err := repo.UpdateStatus(ctx, order.ID, model.StatusReserved, model.StatusPaymentPending); err != nil {
+		t.Fatalf("passage en paiement : %v", err)
+	}
+	if modifiee, err := repo.MarkPaid(ctx, order.ID, paiement); err != nil || !modifiee {
+		t.Fatalf("un paiement était attendu, obtenu %v (erreur : %v)", modifiee, err)
+	}
+	lue, err := repo.GetByID(ctx, order.ID)
+	if err != nil {
+		t.Fatalf("lecture : %v", err)
+	}
+	if lue.Status != model.StatusPaid {
+		t.Errorf("statut %q attendu, %q obtenu", model.StatusPaid, lue.Status)
+	}
+	if lue.PaidAt == nil || !lue.PaidAt.Equal(paiement) {
+		t.Errorf("PaidAt %v attendu, %v obtenu", paiement, lue.PaidAt)
+	}
+
+	// Une 2e tentative ne change plus rien (déjà payée).
+	if modifiee, _ := repo.MarkPaid(ctx, order.ID, paiement); modifiee {
+		t.Error("une commande déjà payée ne doit pas être payée une 2e fois")
+	}
+}

@@ -46,7 +46,15 @@ func main() {
 	// Une seule instance du service pour tout le programme : son verrou (sync.Mutex)
 	// ne protège le stock que si toutes les requêtes passent par le même.
 	orderRepo := repository.NewSQLiteOrderRepository(db)
-	orderService := service.NewOrderService(orderRepo)
+
+	// Pool de workers de paiement : cfg.PaymentWorkers goroutines lisent la file des paiements.
+	// context.Background() volontairement : Start ne reçoit JAMAIS le contexte annulé par Ctrl+C,
+	// pour que les paiements en cours puissent écrire leur résultat pendant l'arrêt propre.
+	// Provisoire : l'étape B7 appellera paymentPool.Stop() à l'arrêt du serveur.
+	paymentPool := worker.NewPaymentPool(cfg.PaymentWorkers, orderRepo)
+	paymentPool.Start(context.Background())
+
+	orderService := service.NewOrderService(orderRepo, paymentPool)
 	orderHandler := handler.NewOrderHandler(orderService)
 
 	// Goroutine de fond : expire les réservations non payées (délai : RESERVATION_TTL).
@@ -72,6 +80,7 @@ func main() {
 	requireAuth := handler.RequireAuth(cfg.JWTSecret)
 	mux.HandleFunc("POST /drops/{id}/orders", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Create)))
 	mux.HandleFunc("POST /orders/{id}/cancel", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Cancel)))
+	mux.HandleFunc("POST /orders/{id}/pay", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Pay)))
 
 	log.Println("Listening on http://localhost:" + cfg.Port)
 	// ListenAndServe bloque tant que le serveur tourne : il ne rend la main qu'en cas d'erreur.

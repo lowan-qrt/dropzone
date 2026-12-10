@@ -136,7 +136,7 @@ func TestOrderService_Concurrence_500Acheteurs(t *testing.T) {
 
 	db := testutil.NewDB(t)
 	acheteurs := seedConcurrence(t, db, stock, nbAcheteurs)
-	service := NewOrderService(repository.NewSQLiteOrderRepository(db))
+	service := NewOrderService(repository.NewSQLiteOrderRepository(db), nil)
 
 	b := ruee(t, func(id int64) error {
 		_, err := service.Reserve(context.Background(), 1, id)
@@ -166,7 +166,7 @@ func TestOrderService_Concurrence_MemeAcheteur(t *testing.T) {
 	db := testutil.NewDB(t)
 	// Un seul acheteur, et un stock de 50 : ce n'est donc jamais « épuisé » qui le refuse.
 	acheteurs := seedConcurrence(t, db, 50, 1)
-	service := NewOrderService(repository.NewSQLiteOrderRepository(db))
+	service := NewOrderService(repository.NewSQLiteOrderRepository(db), nil)
 
 	// La même identité répétée 50 fois : 50 requêtes du même acheteur en même temps.
 	memeAcheteur := make([]int64, tentatives)
@@ -216,7 +216,7 @@ func TestOrderService_Cancel_Concurrent(t *testing.T) {
 
 	db := testutil.NewDB(t)
 	acheteurs := seedConcurrence(t, db, 5, 1)
-	service := NewOrderService(repository.NewSQLiteOrderRepository(db))
+	service := NewOrderService(repository.NewSQLiteOrderRepository(db), nil)
 
 	order, err := service.Reserve(context.Background(), 1, acheteurs[0])
 	if err != nil {
@@ -249,5 +249,84 @@ func TestOrderService_Cancel_Concurrent(t *testing.T) {
 	// La paire est rendue : plus aucune commande active.
 	if actives := compterActives(t, db); actives != 0 {
 		t.Errorf("0 commande active attendue après l'annulation, %d obtenue(s)", actives)
+	}
+}
+
+// fileCompteur est une file de paiement qui accepte tout et compte les commandes reçues.
+// atomic : Submit est appelée depuis plusieurs goroutines à la fois.
+type fileCompteur struct {
+	recues atomic.Int64
+}
+
+// Submit satisfait l'interface PaymentQueue.
+func (f *fileCompteur) Submit(orderID int64) bool {
+	f.recues.Add(1)
+	return true
+}
+
+// TestOrderService_PayEtCancel_Course lance, pour chacune de 30 commandes, un paiement ET une
+// annulation en même temps : la requête conditionnelle (UPDATE ... WHERE status = 'reserved')
+// n'en laisse gagner qu'un. Jamais deux, jamais zéro, et la file ne reçoit que les paiements gagnants.
+func TestOrderService_PayEtCancel_Course(t *testing.T) {
+	const commandes = 30
+
+	db := testutil.NewDB(t)
+	acheteurs := seedConcurrence(t, db, commandes, commandes)
+	file := &fileCompteur{}
+	service := NewOrderService(repository.NewSQLiteOrderRepository(db), file)
+
+	ids := make([]int64, commandes)
+	for i, acheteur := range acheteurs {
+		order, err := service.Reserve(context.Background(), 1, acheteur)
+		if err != nil {
+			t.Fatalf("réservation %d : %v", i, err)
+		}
+		ids[i] = order.ID
+	}
+
+	var paiements, annulations, conflits, autres atomic.Int64
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		acheteur := acheteurs[i]
+		wg.Add(2)
+		go func() { // le paiement
+			defer wg.Done()
+			_, err := service.Pay(context.Background(), id, acheteur)
+			switch {
+			case err == nil:
+				paiements.Add(1)
+			case errors.Is(err, ErrOrderStatusConflict):
+				conflits.Add(1)
+			default:
+				autres.Add(1)
+			}
+		}()
+		go func() { // l'annulation, en même temps
+			defer wg.Done()
+			_, err := service.Cancel(context.Background(), id, acheteur)
+			switch {
+			case err == nil:
+				annulations.Add(1)
+			case errors.Is(err, ErrOrderStatusConflict):
+				conflits.Add(1)
+			default:
+				autres.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// 30 commandes, 60 demandes : exactement 30 gagnantes et 30 conflits.
+	if paiements.Load()+annulations.Load() != commandes || conflits.Load() != commandes || autres.Load() != 0 {
+		t.Errorf("%d gagnantes et %d conflits attendus, obtenu %d paiements + %d annulations / %d conflits (autres : %d)",
+			commandes, commandes, paiements.Load(), annulations.Load(), conflits.Load(), autres.Load())
+	}
+	// La file ne contient que les paiements qui ont gagné.
+	if file.recues.Load() != paiements.Load() {
+		t.Errorf("%d commande(s) en file attendue(s), %d obtenue(s)", paiements.Load(), file.recues.Load())
+	}
+	// Les commandes payées (payment_pending) restent actives ; les annulées ont rendu leur paire.
+	if actives := compterActives(t, db); int64(actives) != paiements.Load() {
+		t.Errorf("%d commande(s) active(s) attendue(s), %d obtenue(s)", paiements.Load(), actives)
 	}
 }

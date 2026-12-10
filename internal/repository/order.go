@@ -375,3 +375,32 @@ func (r *SQLiteOrderRepository) UpdateStatus(ctx context.Context, id int64, from
 	// 1 ligne modifiée : on a gagné. 0 : le statut avait déjà changé avant nous.
 	return n == 1, nil
 }
+
+// MarkPaid passe la commande de payment_pending à paid et enregistre la date du paiement,
+// seulement si elle est encore à payment_pending (même technique conditionnelle que
+// UpdateStatus). Appelée par les workers de paiement.
+//
+// # Paramètres
+//
+//   - ctx    : contexte de la requête (annulation)
+//   - id     : identifiant de la commande
+//   - paidAt : date du paiement (convertie en UTC, comme reserved_at)
+//
+// # Retour
+//
+// true si la commande a été payée, false si son statut avait déjà changé, ou une erreur.
+func (r *SQLiteOrderRepository) MarkPaid(ctx context.Context, id int64, paidAt time.Time) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE orders SET status = 'paid', paid_at = ? WHERE id = ? AND status = 'payment_pending'`,
+		paidAt.UTC().Format(time.RFC3339), id,
+	)
+	if err != nil {
+		return false, fmt.Errorf("enregistrement du paiement : %w", err)
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("lecture du nombre de lignes modifiées : %w", err)
+	}
+	return n == 1, nil
+}
