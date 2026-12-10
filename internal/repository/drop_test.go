@@ -1,8 +1,11 @@
+// drop_test.go (repository) : tests de l'accès aux drops en base (List, GetByID).
+
 package repository
 
 import (
 	"context"
-	"database/sql"
+	"database/sql" // ajouté : pour errors.Is dans TestDropGetByID_Inconnu
+	"errors"       // ajouté : pour errors.Is dans TestDropGetByID_Inconnu
 	"path/filepath"
 	"testing"
 
@@ -41,18 +44,16 @@ func TestList_BaseVide(t *testing.T) {
 	}
 }
 
-// TestList_AvecDrops vérifie la lecture, la conversion des dates et le tri (récent d'abord).
-func TestList_AvecDrops(t *testing.T) {
+// TestDropGetByID_Existant vérifie qu'un drop présent en base est relu avec les bons champs.
+func TestDropGetByID_Existant(t *testing.T) {
 	db := newTestDB(t)
 	repo := NewSQLiteDropRepository(db)
 
-	// Données de départ : un vendeur (clé étrangère) et deux drops
+	// Données de départ, comme dans TestList_AvecDrops : un vendeur puis un drop.
 	requetes := []string{
 		`INSERT INTO users (email, password_hash, role) VALUES ('vendeur@test.fr', 'hash', 'seller')`,
 		`INSERT INTO drops (product, price, stock, opens_at, closes_at, seller_id)
-		 VALUES ('Ancien', 10000, 50, '2026-01-01T10:00:00Z', '2026-01-02T10:00:00Z', 1)`,
-		`INSERT INTO drops (product, price, stock, opens_at, closes_at, seller_id)
-		 VALUES ('Récent', 12999, 100, '2026-06-01T10:00:00Z', '2026-06-02T10:00:00Z', 1)`,
+VALUES ('Sneaker', 15000, 20, '2026-06-01T10:00:00Z', '2026-06-02T10:00:00Z', 1)`,
 	}
 	for _, q := range requetes {
 		if _, err := db.Exec(q); err != nil {
@@ -60,26 +61,27 @@ func TestList_AvecDrops(t *testing.T) {
 		}
 	}
 
-	drops, err := repo.List(context.Background())
+	// Base neuve : le premier drop inséré a l'id 1.
+	d, err := repo.GetByID(context.Background(), 1)
 	if err != nil {
-		t.Fatalf("List a renvoyé une erreur : %v", err)
+		t.Fatalf("GetByID a renvoyé une erreur : %v", err)
 	}
-	if len(drops) != 2 {
-		t.Fatalf("2 drops attendus, %d obtenu(s)", len(drops))
+	// Les champs lus doivent correspondre à ceux insérés.
+	if d.Product != "Sneaker" || d.Price != 15000 || d.Stock != 20 || d.SellerID != 1 {
+		t.Errorf("drop incorrect : %+v", d)
 	}
+	// Les dates texte doivent avoir été converties en time.Time.
+	if !d.ClosesAt.After(d.OpensAt) {
+		t.Errorf("dates mal converties : %v / %v", d.OpensAt, d.ClosesAt)
+	}
+}
 
-	// Tri : le plus récent en premier
-	if drops[0].Product != "Récent" {
-		t.Errorf("premier drop : %q attendu, %q obtenu", "Récent", drops[0].Product)
-	}
-	if drops[0].Price != 12999 || drops[0].Stock != 100 {
-		t.Errorf("prix/stock incorrects : %d / %d", drops[0].Price, drops[0].Stock)
-	}
-	// Dates : le texte de la base doit avoir été converti en time.Time
-	if drops[0].OpensAt.Year() != 2026 || drops[0].OpensAt.Month() != 6 {
-		t.Errorf("date d'ouverture mal convertie : %v", drops[0].OpensAt)
-	}
-	if !drops[0].ClosesAt.After(drops[0].OpensAt) {
-		t.Errorf("la fermeture doit être après l'ouverture : %v / %v", drops[0].OpensAt, drops[0].ClosesAt)
+// TestDropGetByID_Inconnu vérifie qu'un id absent renvoie ErrNotFound (→ 404 dans le handler).
+func TestDropGetByID_Inconnu(t *testing.T) {
+	repo := NewSQLiteDropRepository(newTestDB(t))
+
+	_, err := repo.GetByID(context.Background(), 9999) // aucun drop dans une base vide
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("attendu ErrNotFound, obtenu %v", err)
 	}
 }

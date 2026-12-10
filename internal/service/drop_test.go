@@ -67,3 +67,10 @@ func TestDropService_List(t *testing.T) {
 		})
 	}
 }
+
+// GetByID satisfait l'interface repository.DropRepository.
+// Le service ne l'utilise pas encore : elle renvoie un drop vide, sans erreur.
+// Elle sera complétée quand on testera DropService.GetByID.
+func (f fakeDropRepo) GetByID(ctx context.Context, id int64) (model.Drop, error) {
+	return model.Drop{}, nil
+}
