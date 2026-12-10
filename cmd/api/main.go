@@ -37,7 +37,10 @@ func main() {
 
 	// Assemblage des couches, du bas vers le haut
 	dropRepo := repository.NewSQLiteDropRepository(db)
-	dropService := service.NewDropService(dropRepo)
+
+	// Le repository des commandes sert à compter les commandes actives (stock restant).
+	// Instance dédiée : il ne garde que db, en créer deux est sans risque.
+	dropService := service.NewDropService(dropRepo, repository.NewSQLiteOrderRepository(db))
 	dropHandler := handler.NewDropHandler(dropService)
 
 	// --- Authentification et drops : assemblage ---
