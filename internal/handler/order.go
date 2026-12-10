@@ -19,6 +19,8 @@ import (
 type OrderService interface {
 	// Reserve réserve une paire du drop pour l'acheteur.
 	Reserve(ctx context.Context, dropID, buyerID int64) (model.Order, error)
+	// Get renvoie la commande de l'acheteur.
+	Get(ctx context.Context, orderID, buyerID int64) (model.Order, error)
 	// Cancel annule la commande de l'acheteur, tant qu'elle est encore « reserved ».
 	Cancel(ctx context.Context, orderID, buyerID int64) (model.Order, error)
 	// Pay lance le paiement de la commande (traité plus tard par un worker).
@@ -111,6 +113,50 @@ func writeOrderError(w http.ResponseWriter, dropID int64, err error) {
 		// Message générique : le détail technique reste côté serveur.
 		writeError(w, http.StatusInternalServerError, "erreur interne du serveur")
 	}
+}
+
+// Get répond à GET /orders/{id} : l'acheteur relit sa commande, par exemple pour savoir
+// si son paiement (traité en arrière-plan) a abouti : paid, ou payment_failed.
+//
+// Route réservée aux acheteurs (RequireAuth et RequireRole dans main.go). Le service vérifie
+// ensuite que la commande est bien celle de l'acheteur du jeton.
+//
+// # Paramètres (imposés par net/http pour tout handler)
+//
+//   - w : la réponse HTTP à remplir
+//   - r : la requête reçue (l'{id} de la commande est dans l'URL)
+//
+// # Réponses
+//
+//   - 200 : la commande
+//   - 401 : aucun utilisateur dans le contexte (route non protégée par RequireAuth)
+//   - 403 : la commande appartient à un autre acheteur
+//   - 404 : identifiant illisible (pas un nombre, ou ≤ 0) ou commande inexistante
+//   - 500 : le service a échoué
+func (h *OrderHandler) Get(w http.ResponseWriter, r *http.Request) {
+	// 1. Identité de l'acheteur, rangée dans le contexte par RequireAuth.
+	userID, _, ok := UserFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentification requise")
+		return
+	}
+
+	// 2. Identifiant de la commande, lu dans l'URL (illisible : 404, comme pour les drops).
+	orderID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || orderID <= 0 {
+		writeError(w, http.StatusNotFound, "commande introuvable")
+		return
+	}
+
+	// 3. Appel du service : le contexte de la requête, la commande demandée, puis l'acheteur du jeton.
+	order, err := h.service.Get(r.Context(), orderID, userID)
+	if err != nil {
+		writeOrderActionError(w, orderID, err)
+		return
+	}
+
+	// 4. Succès : 200 avec la commande.
+	writeJSON(w, http.StatusOK, order)
 }
 
 // Cancel répond à POST /orders/{id}/cancel : l'acheteur annule sa commande « reserved ».

@@ -198,3 +198,33 @@ func (s *OrderService) Pay(ctx context.Context, orderID, buyerID int64) (model.O
 	order.Status = model.StatusPaymentPending
 	return order, nil
 }
+
+// Get renvoie une commande à son acheteur : le seul à pouvoir la lire.
+//
+// Pas de verrou ni de requête conditionnelle : c'est une simple lecture, qui ne modifie rien.
+//
+// # Paramètres
+//
+//   - ctx     : contexte de la requête, transmis au repository (annulation)
+//   - orderID : identifiant de la commande demandée
+//   - buyerID : identifiant de l'acheteur qui la demande (vient du jeton)
+//
+// # Retour
+//
+// La commande, ou l'une de ces erreurs :
+//   - repository.ErrNotFound : la commande n'existe pas (404)
+//   - ErrNotOrderOwner : la commande est celle d'un autre acheteur (403). Dans ce cas, aucune
+//     donnée de la commande n'est renvoyée.
+func (s *OrderService) Get(ctx context.Context, orderID, buyerID int64) (model.Order, error) {
+	// 1. La commande existe-t-elle ? Sinon ErrNotFound est transmise telle quelle.
+	order, err := s.orders.GetByID(ctx, orderID)
+	if err != nil {
+		return model.Order{}, err
+	}
+
+	// 2. Est-elle bien à cet acheteur ? On compare avec l'identité du JETON.
+	if order.BuyerID != buyerID {
+		return model.Order{}, ErrNotOrderOwner
+	}
+	return order, nil
+}

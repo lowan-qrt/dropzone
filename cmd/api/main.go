@@ -95,6 +95,7 @@ func main() {
 	// (rôle acheteur), et seulement ensuite le handler.
 	requireAuth := handler.RequireAuth(cfg.JWTSecret)
 	mux.HandleFunc("POST /drops/{id}/orders", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Create)))
+	mux.HandleFunc("GET /orders/{id}", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Get)))
 	mux.HandleFunc("POST /orders/{id}/cancel", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Cancel)))
 	mux.HandleFunc("POST /orders/{id}/pay", requireAuth(handler.RequireRole(model.RoleBuyer, orderHandler.Pay)))
 
