@@ -49,6 +49,20 @@ type OrderRepository interface {
 	// La commande créée (statut reserved), ou l'une des erreurs ErrDropNotFound,
 	// ErrNotOpenYet, ErrDropClosed, ErrSoldOut, ErrAlreadyOrdered.
 	Reserve(ctx context.Context, dropID, buyerID int64, now time.Time) (model.Order, error)
+
+	// CountActive renvoie le nombre de commandes qui occupent une paire du drop
+	// (reserved, payment_pending, paid). Le stock restant se calcule ainsi :
+	// stock du drop moins ce nombre. Utilisé par les drops pour leur statut.
+	//
+	// # Paramètres
+	//
+	//   - ctx    : contexte de la requête (annulation)
+	//   - dropID : identifiant du drop
+	//
+	// # Retour
+	//
+	// Le nombre de commandes actives (0 si le drop n'a aucune commande ou n'existe pas).
+	CountActive(ctx context.Context, dropID int64) (int, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -194,4 +208,58 @@ func (r *SQLiteOrderRepository) Reserve(ctx context.Context, dropID, buyerID int
 
 	// 4.9 On renvoie la commande telle qu'elle vient d'être enregistrée (sans la relire en base).
 	return model.Order{ID: id, DropID: dropID, BuyerID: buyerID, Status: model.StatusReserved, ReservedAt: reservedAt, PaidAt: nil}, nil
+}
+
+// CountActive renvoie le nombre de commandes qui occupent une paire du drop.
+//
+// Ici on interroge db directement (pas de transaction) : c'est une simple lecture,
+// sans écriture derrière. Contrairement à Reserve, personne n'enchaîne un INSERT après.
+//
+// # Paramètres
+//
+//   - ctx    : contexte de la requête (annulation)
+//   - dropID : identifiant du drop
+//
+// # Retour
+//
+// Le nombre de commandes reserved, payment_pending ou paid, ou une erreur.
+func (r *SQLiteOrderRepository) CountActive(ctx context.Context, dropID int64) (int, error) {
+	// COUNT(*) renvoie toujours une ligne (0 s'il n'y a rien) : pas d'ErrNoRows à gérer.
+	var n int
+	err := r.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM orders WHERE drop_id = ? AND status IN ('reserved', 'payment_pending', 'paid')`, dropID,
+	).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("comptage des commandes actives : %w", err)
+	}
+	return n, nil
+}
+
+// ExpireOlderThan passe à « expired » les réservations non payées créées avant cutoff.
+// Chaque commande expirée rend sa paire au stock, puisque expired n'est pas un statut actif.
+//
+// Tout se fait en UNE requête conditionnelle : on ne lit pas d'abord les commandes pour
+// les modifier ensuite, car une commande pourrait être payée ou annulée entre les deux.
+//
+// # Paramètres
+//
+//   - ctx    : contexte de la requête (annulation)
+//   - cutoff : date limite ; une réservation créée AVANT cette date a dépassé sa durée de vie
+//
+// # Retour
+//
+// Le nombre de commandes passées à expired, ou une erreur.
+func (r *SQLiteOrderRepository) ExpireOlderThan(ctx context.Context, cutoff time.Time) (int64, error) {
+	// Seules les commandes encore « reserved » expirent : une commande en cours de paiement
+	// ou payée ne doit jamais être touchée. Les dates sont du texte UTC (RFC3339) :
+	// les comparer lettre par lettre revient à les comparer dans le temps.
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE orders SET status = 'expired' WHERE status = 'reserved' AND reserved_at < ?`,
+		cutoff.UTC().Format(time.RFC3339),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("expiration des réservations : %w", err)
+	}
+	// RowsAffected donne le nombre de lignes réellement modifiées par la requête.
+	return res.RowsAffected()
 }

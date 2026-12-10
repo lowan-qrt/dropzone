@@ -3,14 +3,17 @@
 package main
 
 import (
+	"context"
 	"dropzone/internal/config"
 	"dropzone/internal/database"
 	"dropzone/internal/handler"
 	"dropzone/internal/model"
 	"dropzone/internal/repository"
 	"dropzone/internal/service"
+	"dropzone/internal/worker"
 	"log"
 	"net/http"
+	"time"
 )
 
 // main est le point d'entrée : il assemble les couches puis démarre le serveur HTTP.
@@ -45,6 +48,10 @@ func main() {
 	orderRepo := repository.NewSQLiteOrderRepository(db)
 	orderService := service.NewOrderService(orderRepo)
 	orderHandler := handler.NewOrderHandler(orderService)
+
+	// Goroutine de fond : expire les réservations non payées (délai : RESERVATION_TTL).
+	expirer := worker.NewExpirer(orderRepo, cfg.ReservationTTL, time.Second)
+	go expirer.Run(context.Background())
 
 	// Routeur : associe « MÉTHODE /chemin » à la fonction qui traite la requête.
 	// {id} est un segment variable, lisible plus tard avec r.PathValue("id").

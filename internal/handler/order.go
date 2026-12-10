@@ -48,9 +48,8 @@ func NewOrderHandler(s OrderService) *OrderHandler {
 // # Réponses
 //
 //   - 201 : la commande créée (statut reserved)
-//   - 400 : identifiant de drop illisible
 //   - 401 : aucun utilisateur dans le contexte (route non protégée par RequireAuth)
-//   - 404 : drop inexistant
+//   - 404 : identifiant de drop illisible (pas un nombre, ou ≤ 0) ou drop inexistant
 //   - 409 : épuisé, pas encore ouvert, vente terminée ou déjà commandé
 //   - 500 : le service a échoué
 func (h *OrderHandler) Create(w http.ResponseWriter, r *http.Request) {
@@ -64,9 +63,11 @@ func (h *OrderHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	// 2. Identifiant du drop, lu dans l'URL. PathValue renvoie du TEXTE ("3") :
 	// ParseInt le convertit en nombre (10 = base décimale, 64 = taille en bits).
+	// Un identifiant illisible (« abc », 0, négatif) ne peut désigner aucun drop : on répond
+	// 404, comme GET /drops/{id}. Le tableau du sujet ne liste que 404 et 409 pour cette route.
 	dropID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "identifiant de drop invalide")
+	if err != nil || dropID <= 0 {
+		writeError(w, http.StatusNotFound, "drop introuvable")
 		return
 	}
 

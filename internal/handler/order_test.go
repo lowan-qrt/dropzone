@@ -127,18 +127,22 @@ func TestOrderHandler_Create_SansUtilisateur(t *testing.T) {
 	}
 }
 
-// TestOrderHandler_Create_IdentifiantIllisible vérifie qu'un {id} non numérique donne 400,
-// sans appeler le service.
+// TestOrderHandler_Create_IdentifiantIllisible vérifie qu'un {id} illisible (texte, zéro,
+// négatif) donne 404, comme GET /drops/{id}, sans appeler le service.
 func TestOrderHandler_Create_IdentifiantIllisible(t *testing.T) {
-	service := &fakeOrderService{}
-	h := NewOrderHandler(service)
+	for _, id := range []string{"abc", "0", "-3"} {
+		t.Run(id, func(t *testing.T) {
+			service := &fakeOrderService{}
+			h := NewOrderHandler(service)
 
-	rec := appelerCreate(h, "abc", true)
+			rec := appelerCreate(h, id, true)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("code %d attendu, %d obtenu", http.StatusBadRequest, rec.Code)
-	}
-	if service.appels != 0 {
-		t.Error("le service ne doit pas être appelé avec un identifiant illisible")
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("code %d attendu, %d obtenu", http.StatusNotFound, rec.Code)
+			}
+			if service.appels != 0 {
+				t.Error("le service ne doit pas être appelé avec un identifiant illisible")
+			}
+		})
 	}
 }

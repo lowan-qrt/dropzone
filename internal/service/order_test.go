@@ -30,6 +30,11 @@ func (f *fakeOrderRepo) Reserve(ctx context.Context, dropID, buyerID int64, now 
 	return f.order, f.err
 }
 
+// CountActive satisfait l'interface repository.OrderRepository (inutilisée par ces tests).
+func (f *fakeOrderRepo) CountActive(ctx context.Context, dropID int64) (int, error) {
+	return 0, nil
+}
+
 // TestOrderService_Reserve_Transmet vérifie que le service transmet les identifiants,
 // donne l'heure actuelle et renvoie la commande du repository.
 func TestOrderService_Reserve_Transmet(t *testing.T) {
@@ -100,6 +105,11 @@ func (f *fakeRepoLent) Reserve(ctx context.Context, dropID, buyerID int64, now t
 	time.Sleep(time.Millisecond) // laisse aux autres goroutines le temps d'arriver
 	f.enCours.Add(-1)
 	return model.Order{}, nil
+}
+
+// CountActive satisfait l'interface repository.OrderRepository (inutilisée par ce test).
+func (f *fakeRepoLent) CountActive(ctx context.Context, dropID int64) (int, error) {
+	return 0, nil
 }
 
 // TestOrderService_Reserve_Verrou lance 20 réservations en même temps et vérifie
