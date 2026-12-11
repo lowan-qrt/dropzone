@@ -1,0 +1,24 @@
+meta {
+  name: Annuler sa commande
+  type: http
+  seq: 21
+}
+
+post {
+  url: {{baseUrl}}/orders/{{orderId2}}/cancel
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenAcheteur2}}
+}
+
+assert {
+  res.status: eq 200
+  res.body.status: eq cancelled
+}
+
+docs {
+  La paire retourne au stock.
+}

@@ -1,0 +1,24 @@
+meta {
+  name: Payer la commande (202 Accepted)
+  type: http
+  seq: 14
+}
+
+post {
+  url: {{baseUrl}}/orders/{{orderId}}/pay
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenAcheteur}}
+}
+
+assert {
+  res.status: eq 202
+  res.body.status: eq payment_pending
+}
+
+docs {
+  Répond tout de suite : le paiement est traité plus tard par un worker. Attendre une seconde avant la requête suivante.
+}

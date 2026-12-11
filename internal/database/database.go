@@ -62,14 +62,25 @@ WHERE status IN ('reserved', 'payment_pending', 'paid');
 // L'appelant doit la fermer avec db.Close().
 func Open(path string) (*sql.DB, error) {
 	// 1. ouvrir la connexion
-	// adresse complète : chemin du fichier + activation des clés étrangères
-	// (SQLite les ignore par défaut : sans ce réglage, une commande pourrait
-	// référencer un drop inexistant)
-	dsn := "file:" + path + "?_pragma=foreign_keys(1)"
+	// adresse complète : chemin du fichier + trois réglages
+	//   - foreign_keys(1) : active les clés étrangères (SQLite les ignore par défaut :
+	//     sans ce réglage, une commande pourrait référencer un drop inexistant)
+	//   - busy_timeout(5000) : si la base est occupée, on attend jusqu'à 5 s au lieu
+	//     d'échouer tout de suite avec « database is locked »
+	//   - _txlock=immediate : une transaction prend le droit d'écrire dès son début
+	//     (sinon deux transactions qui passent de la lecture à l'écriture se gênent)
+	dsn := "file:" + path + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("ouverture de la base : %w", err)
 	}
+
+	// Une seule connexion : SQLite n'accepte qu'un écrivain à la fois, donc les requêtes
+	// passent l'une après l'autre au lieu de se disputer le droit d'écrire.
+	// À placer APRÈS le test d'erreur : si sql.Open échoue, db vaut nil.
+	// Conséquence : ne jamais interroger db pendant qu'une transaction est ouverte
+	// dans la même goroutine (la seule connexion est déjà prise : blocage).
+	db.SetMaxOpenConns(1)
 
 	// 2. vérifier qu'elle fonctionne (sql.Open seul ne se connecte pas vraiment)
 	if err := db.Ping(); err != nil {

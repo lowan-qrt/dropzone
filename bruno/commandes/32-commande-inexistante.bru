@@ -1,0 +1,19 @@
+meta {
+  name: Commande inexistante (404)
+  type: http
+  seq: 32
+}
+
+get {
+  url: {{baseUrl}}/orders/999999
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenAcheteur}}
+}
+
+assert {
+  res.status: eq 404
+}

@@ -1,0 +1,19 @@
+meta {
+  name: Réserver avec le compte vendeur (403 : mauvais rôle)
+  type: http
+  seq: 34
+}
+
+post {
+  url: {{baseUrl}}/drops/{{dropId}}/orders
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenVendeur}}
+}
+
+assert {
+  res.status: eq 403
+}

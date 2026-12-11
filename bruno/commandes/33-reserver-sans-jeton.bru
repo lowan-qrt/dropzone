@@ -1,0 +1,15 @@
+meta {
+  name: Réserver sans jeton (401)
+  type: http
+  seq: 33
+}
+
+post {
+  url: {{baseUrl}}/drops/{{dropId}}/orders
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 401
+}
