@@ -1,0 +1,30 @@
+meta {
+  name: Connexion de l'acheteur 2
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/auth/login
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "email": "{{emailAcheteur2}}",
+    "password": "{{motDePasse}}"
+  }
+}
+
+script:post-response {
+  bru.setVar("tokenAcheteur2", res.body.token);
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  Range le jeton dans la variable tokenAcheteur2, utilisée par les requêtes suivantes.
+}

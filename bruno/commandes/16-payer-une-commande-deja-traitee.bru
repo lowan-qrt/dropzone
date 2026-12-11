@@ -1,0 +1,19 @@
+meta {
+  name: Payer une commande déjà traitée (409)
+  type: http
+  seq: 16
+}
+
+post {
+  url: {{baseUrl}}/orders/{{orderId}}/pay
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenAcheteur}}
+}
+
+assert {
+  res.status: eq 409
+}

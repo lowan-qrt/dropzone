@@ -1,0 +1,29 @@
+meta {
+  name: Inscription du vendeur
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/auth/register
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "email": "{{emailVendeur}}",
+    "password": "{{motDePasse}}",
+    "role": "seller"
+  }
+}
+
+tests {
+  test("inscrit (201) ou déjà inscrit (409)", function() {
+    expect([201, 409]).to.include(res.status);
+  });
+}
+
+docs {
+  Crée le vendeur. 409 si le compte existe déjà : ce n'est pas une erreur.
+}

@@ -1,0 +1,19 @@
+meta {
+  name: Commandes et concurrence (partie B)
+  seq: 2
+}
+
+docs {
+  Lancer les requêtes dans l'ordre (dossier entier, ou une par une).
+
+  Prérequis : le serveur tourne (go run ./cmd/api) et le drop {{dropId}} existe,
+  créé par le compte {{emailVendeur}}, avec au moins 2 paires de stock et une
+  vente ouverte. Les jetons (tokenVendeur, tokenAcheteur, tokenAcheteur2) et
+  l'identifiant de commande (orderId, orderId2) sont remplis automatiquement
+  par les requêtes de connexion et de réservation.
+
+  Rejouer la séquence : un acheteur n'a qu'une commande active par drop. Si le
+  paiement a réussi (statut paid), la commande de l'acheteur 1 reste active et
+  la réservation du 2e passage reçoit 409. Pour rejouer, changer dropId
+  (nouveau drop) ou repartir d'une base vide.
+}

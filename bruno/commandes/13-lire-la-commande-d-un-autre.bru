@@ -1,0 +1,19 @@
+meta {
+  name: Lire la commande d'un autre acheteur (403)
+  type: http
+  seq: 13
+}
+
+get {
+  url: {{baseUrl}}/orders/{{orderId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenAcheteur2}}
+}
+
+assert {
+  res.status: eq 403
+}
